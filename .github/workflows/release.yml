@@ -2,7 +2,7 @@ name: Build Windows release
 
 on:
   push:
-    branches: [ 'release/v3.1.0' ]
+    branches: [ 'release/v3.1.1' ]
     tags:
       - 'v*'
   workflow_dispatch:
@@ -27,7 +27,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path release-package | Out-Null
-          Copy-Item Lunagi.exe,README.md,NOTICE.txt -Destination release-package
+          Copy-Item Lunagi.exe,README.md,DISCLAIMER.md,PRIVACY.md,NOTICE.txt -Destination release-package
           Copy-Item docs -Destination release-package -Recurse
           Copy-Item licenses -Destination release-package -Recurse
           Compress-Archive -Path release-package/* -DestinationPath Lunagi-windows-x64.zip
@@ -49,11 +49,11 @@ jobs:
           $notes = @'
           Windows 校园网连接工具。下载 Lunagi-windows-x64.zip，解压后运行 Lunagi.exe；认证核心已内嵌，无需安装 Go。
 
-          三套主题、单页连接、账号抽屉、DPAPI 加密记忆账号密码、后台自动认证。首次启用开机自动连接需要管理员确认。
+          移除认证核心敏感调试输出，增加离线使用声明、隐私说明和旧壁纸缓存清理。已安装的旧后台需另行更新，更新会短暂断网。请在本机操作。
 
           适用于已验证的广东天翼校园环境，不支持短信开户流程。不自动配置 Clash 或开启热点。未签名，请仅在信任源码和发布来源时运行，不建议关闭系统防护。
 
           来源和许可证见仓库 README、NOTICE.txt 及压缩包 licenses。发布包不含用户账号密码或私人网络配置。附件 SHA256SUMS.txt 可用于校验下载完整性。
           '@
-          gh release create $releaseTag Lunagi-windows-x64.zip SHA256SUMS.txt --target $env:GITHUB_SHA --title "Lunagi $releaseTag · 初月 First Moon" --notes $notes
+          gh release create $releaseTag Lunagi-windows-x64.zip SHA256SUMS.txt --target $env:GITHUB_SHA --title "Lunagi $releaseTag · 隐私与使用提示" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

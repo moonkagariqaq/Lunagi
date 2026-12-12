@@ -139,7 +139,7 @@ internal static class Updater {
             bool stopped=false;
             try{
                 var before=ControlClient.Send("status");
-                if(!String.IsNullOrEmpty(before.Version)&&before.Version!="2.0.0"&&before.Version!="2.0.1")throw new Exception("后台已提供版本标识，跳过旧版迁移。");
+                if(!String.IsNullOrEmpty(before.Version)&&before.Version!="2.0.0"&&before.Version!="2.0.1"&&before.Version!="2.1.0")throw new Exception("后台已提供版本标识，跳过旧版迁移。");
                 if(!before.Desired||before.State!="online"||!Store.Read(true).Automatic)
                     throw new Exception("更新要求旧版已在线并已启用开机自动连接，以便验证恢复。");
                 Installer.SecureJournal(File.ReadAllText(Path.Combine(App.Bin,"owner.sid")).Trim());
@@ -154,8 +154,8 @@ internal static class Updater {
                 }
                 Receipt("backup "+root);stopped=true;Stop(svc);
                 foreach(var name in names)Swap(Path.Combine(stage,name),Path.Combine(App.Bin,name),null);
-                if(!Online(svc)||ControlClient.Send("status").Version!="2.1.0")throw new Exception("新版未确认在线");
-                Receipt("2.1.0 online");
+                if(!Online(svc)||ControlClient.Send("status").Version!="2.1.1")throw new Exception("新版未确认在线");
+                Receipt("2.1.1 online");
                 return 0;
             }catch(Exception e){
                 string message=e.Message;

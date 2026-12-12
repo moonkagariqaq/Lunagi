@@ -22,8 +22,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyProduct("Lunagi")] [assembly: AssemblyTitle("Lunagi · First Moon")]
-[assembly: AssemblyVersion("3.1.0.0")]
-[assembly: AssemblyFileVersion("3.1.0.0")]
+[assembly: AssemblyVersion("3.1.1.0")]
+[assembly: AssemblyFileVersion("3.1.1.0")]
 // UI, settings, Windows service and authentication supervision are separate.
 internal static class App {
     internal const string ServiceName="CampusLinkAuto", PipeName="CampusLink.Control.v2";
@@ -46,7 +46,12 @@ internal static class App {
         using(var mutex=new Mutex(true,"Local\\Lunagi.UI.v31."+WindowsIdentity.GetCurrent().User.Value,out created)) {
             if(!created){MessageBox.Show("校园连接已在运行，请双击托盘图标。要更换版本，请先从托盘退出旧界面。");return;}
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-            new System.Windows.Application().Run(new MainWindow(incoming));
+            var app=new System.Windows.Application{ShutdownMode=System.Windows.ShutdownMode.OnExplicitShutdown};
+            if(args.Length==0&&!MainWindow.Welcome()){app.Shutdown();return;}
+            var window=new MainWindow(incoming);
+            app.MainWindow=window;
+            app.ShutdownMode=System.Windows.ShutdownMode.OnMainWindowClose;
+            app.Run(window);
         }
     }
     internal static bool Installed {get {try {return ServiceController.GetServices().Any(s=>s.ServiceName==ServiceName);}catch{return false;}}}
@@ -149,7 +154,7 @@ internal sealed class AuthEngine : IDisposable {
     internal void Connect(Settings settings=null){lock(gate){bool wasDesired=desired;bool changed=settings!=null&&(activeSettings==null||settings.User!=activeSettings.User||settings.Password!=activeSettings.Password||settings.Network!=activeSettings.Network||settings.Portal!=activeSettings.Portal||settings.AutoPortalIP!=activeSettings.AutoPortalIP||settings.Smart!=activeSettings.Smart);if(settings!=null)sessionSettings=new JavaScriptSerializer().Deserialize<Settings>(new JavaScriptSerializer().Serialize(settings));desired=true;failures=0;check=true;if(process!=null&&(!wasDesired||changed))restart=true;}}
     internal void Check(){lock(gate){if(desired)check=true;}}
     internal void Disconnect(){lock(gate){desired=false;check=false;SignalStop();Set("idle","已断开");}}
-    internal Snapshot Read(){lock(gate)return new Snapshot {Version="2.1.0",Since=history.Since,Heartbeat=history.Beat,Drops=history.Today(false),Recoveries=history.Today(true),Running=process!=null,Desired=desired,Installed=machine,State=state,Message=message,Network=network,Logs=logs.ToArray()};}
+    internal Snapshot Read(){lock(gate)return new Snapshot {Version="2.1.1",Since=history.Since,Heartbeat=history.Beat,Drops=history.Today(false),Recoveries=history.Today(true),Running=process!=null,Desired=desired,Installed=machine,State=state,Message=message,Network=network,Logs=logs.ToArray()};}
     void Set(string kind,string text){lock(gate){if(!desired&&kind!="idle"&&kind!="rejected")return;history.Event(kind);state=kind;message=text;if(logs.Count==0||!logs[logs.Count-1].EndsWith(text)){logs.Add(DateTime.Now.ToString("HH:mm:ss")+"  "+text);if(logs.Count>120)logs.RemoveAt(0);}}}
     void SignalStop(){lock(gate){try{if(input!=null)input.WriteLine("{\"action\":\"stop\"}");}catch{}}}
     void Loop() {

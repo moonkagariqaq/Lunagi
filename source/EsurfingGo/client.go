@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"esurfing/network"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -116,15 +115,11 @@ func (c *Client) Run() {
 		switch status.Status {
 		case network.StatusSuccess:
 			if !c.states.IsLogged() && c.statusChanged {
-				log.Println("[Client] Network is connected.")
 				report("external", "当前网络已联网，但尚未由本客户端认证。")
 			}
 			c.pause(10 * time.Second)
 
 		case network.StatusRequireAuthorization:
-			if c.statusChanged {
-				log.Println("[Client] Network requires authorization, starting auth flow...")
-			}
 			c.states.SetLogged(false)
 			// Apply detected config to states
 			c.states.SetAuthURL(status.AuthURL)
@@ -150,9 +145,6 @@ func (c *Client) Run() {
 			c.statusChanged = true // force log after auth attempt
 
 		case network.StatusRequestError:
-			if c.statusChanged {
-				log.Println("[Client] Request Error - see detailed logs above")
-			}
 			if status.Message != "" {
 				report("error", "未识别校园网出口，请检查路由器 WAN IP。")
 			} else {
@@ -194,32 +186,22 @@ func (c *Client) authorization() {
 
 	c.initSession()
 	if !c.session.IsInitialized() {
-		log.Println("[Client] Session initialization failed, cannot proceed.")
 		report("error", "无法初始化认证加密算法；本版本可能不兼容服务器。")
 		c.states.SetRunning(false)
 		return
 	}
 
 	c.retryCount = 0
-	log.Printf("[Client] Algo Id: %s", c.session.GetAlgoID())
-	log.Printf("[Client] Client ID: %s", c.states.GetClientID())
-	log.Printf("[Client] Client IP: %s", c.states.GetUserIP())
-	log.Printf("[Client] AC IP: %s", c.states.GetAcIP())
-	log.Printf("[Client] MAC: %s", c.states.GetMacAddress())
-	log.Printf("[Client] SchoolID: %s, Domain: %s, Area: %s", c.states.GetSchoolID(), c.states.GetDomain(), c.states.GetArea())
 
 	ticket, err := c.getTicket()
 	if err != nil {
-		log.Printf("[Client] Get ticket error: %v", err)
 		publicFailure("获取认证票据", err)
 		c.states.SetRunning(false)
 		return
 	}
 	c.states.SetTicket(ticket)
-	log.Printf("[Client] Ticket: %s", c.states.GetTicket())
 
 	if err := c.login(code); err != nil {
-		log.Printf("[Client] Login error: %v", err)
 		if strings.HasPrefix(err.Error(), "response-code: ") {
 			report("rejected", "服务器拒绝登录，请核对账号、出口地址或旧会话。")
 		} else {
@@ -230,7 +212,6 @@ func (c *Client) authorization() {
 	}
 
 	if c.keepURL == "" {
-		log.Println("[Client] KeepUrl is empty, login may have failed.")
 		report("error", "服务器未返回心跳地址，登录未通过。")
 		c.session.Free()
 		c.states.SetRunning(false)
@@ -239,7 +220,6 @@ func (c *Client) authorization() {
 
 	c.recordHeartbeat(time.Now(), nil)
 	c.states.SetLogged(true)
-	log.Println("[Client] The login has been authorized.")
 	report("online", "认证成功，正在维持校园网连接。")
 	if seconds, err := strconv.Atoi(c.keepRetry); err == nil {
 		report("status", fmt.Sprintf("服务器要求每 %d 秒发送心跳。", seconds))
@@ -250,7 +230,6 @@ func (c *Client) checkSMSVerify() string {
 	extraCfg := c.states.GetExtraCfgURL()
 	if network.CheckVerifyCodeStatus(c.states, c.httpClient, c.options.LoginUser, extraCfg) &&
 		network.GetVerifyCode(c.states, c.httpClient, c.options.LoginUser, extraCfg) {
-		log.Println("This login requires a SMS verification code.")
 		if c.options.SMSReader != nil {
 			return c.options.SMSReader()
 		}
@@ -268,18 +247,14 @@ func (c *Client) checkSMSVerify() string {
 }
 
 func (c *Client) initSession() {
-	log.Printf("[Client] Initializing session, TicketURL: %s, AlgoID: %s", c.states.GetTicketURL(), c.states.GetAlgoID())
 	body, err := network.PostRaw(c.httpClient, c.states.GetTicketURL(), c.states.GetAlgoID(), c.states)
 	if err != nil {
-		log.Printf("[Client] Init session error: %v", err)
 		return
 	}
-	log.Printf("[Client] Session ZSM response: %d bytes", len(body))
 	c.session.Initialize(body)
 	if c.session.IsInitialized() {
 		c.states.SetAlgoID(c.session.GetAlgoID())
 	}
-	log.Printf("[Client] Session initialized: %v, AlgoID: %s", c.session.IsInitialized(), c.session.GetAlgoID())
 }
 
 func (c *Client) getTicket() (string, error) {
@@ -320,18 +295,15 @@ func (c *Client) getTicketAttempt() (string, error) {
 		c.states.GetAcIP(),
 	)
 
-	log.Printf("[Client] getTicket payload: %s", payload)
 	encrypted, err := c.session.Encrypt(payload)
 	if err != nil {
 		return "", fmt.Errorf("encrypt ticket payload: %w", err)
 	}
-	log.Printf("[Client] getTicket encrypted (first 200): %.200s", encrypted)
 
 	data, err := network.Post(c.httpClient, c.states.GetTicketURL(), encrypted, c.states, nil)
 	if err != nil {
 		return "", err
 	}
-	log.Printf("[Client] getTicket raw response (first 500): %.500s", data)
 	report("diagnostic", fmt.Sprintf("票据响应：%d 字节", len(data)))
 	data = strings.TrimSpace(data)
 
@@ -339,7 +311,6 @@ func (c *Client) getTicketAttempt() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("decrypt ticket response: %w", err)
 	}
-	log.Printf("[Client] getTicket decrypted: %s", decrypted)
 	report("diagnostic", fmt.Sprintf("解密结果：%d 字节，XML=%v", len(decrypted), strings.Contains(decrypted, "<")))
 
 	ticket := extractXMLTag(decrypted, "ticket")
@@ -380,24 +351,20 @@ func (c *Client) login(code string) error {
 		codeTag,
 	)
 
-	log.Printf("[Client] login payload: %s", payload)
 	encrypted, err := c.session.Encrypt(payload)
 	if err != nil {
 		return fmt.Errorf("encrypt login payload: %w", err)
 	}
-	log.Printf("[Client] login encrypted (first 200): %.200s", encrypted)
 
 	data, err := network.Post(c.httpClient, c.states.GetAuthURL(), encrypted, c.states, nil)
 	if err != nil {
 		return err
 	}
-	log.Printf("[Client] login raw response (first 500): %.500s", data)
 
 	decrypted, err := c.session.Decrypt(data)
 	if err != nil {
 		return fmt.Errorf("decrypt login response: %w", err)
 	}
-	log.Printf("[Client] login decrypted: %s", decrypted)
 	responseCode := extractXMLTag(decrypted, "response-code")
 	if responseCode != "" && responseCode != "0" {
 		return fmt.Errorf("response-code: %s", responseCode)
@@ -503,7 +470,6 @@ func (c *Client) Term() {
 		return
 	}
 	_, _ = network.Post(c.httpClient, c.termURL, encrypted, c.states, nil)
-	log.Printf("[Client] Terminated.")
 }
 
 // extractXMLTag is a simple XML tag value extractor that also strips CDATA wrappers.

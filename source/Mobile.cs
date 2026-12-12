@@ -446,7 +446,7 @@ internal sealed partial class MainWindow:Window {
 
         Label("更多");
 
-        Row("关于 Lunagi","\uE946",()=>Go("关于"),"3.1");
+        Row("关于 Lunagi","\uE946",()=>Go("关于"),"3.1.1");
     }
     void Network(){
         Header("网络连接","设置");
@@ -474,7 +474,7 @@ internal sealed partial class MainWindow:Window {
         var s=Clone(cfg);
         var supplied=System.Web.HttpUtility.ParseQueryString(new Uri(entry).Query)["wlanuserip"];
         if(!String.IsNullOrEmpty(supplied)){wan=supplied;mode=1;}
-        if(mode>=2&&installed&&snap.Version!="2.1.0"){Notify("请先更新后台服务");return;}
+        if(mode>=2&&installed&&snap.Version!="2.1.0"&&snap.Version!="2.1.1"){Notify("请先更新后台服务");return;}
         s.Portal=Route(entry,mode,wan);s.Smart=mode==3;s.AutoPortalIP=mode==2;s.Network=adapter;
         Action save=()=>{Store.Save(s);cfg=s;Go("设置");Notify("网络设置已保存");};
         if(mode!=1&&Router.Manual(cfg))Confirm("切换后将不再使用原来手填的 WAN 地址。",save);else save();
@@ -530,6 +530,19 @@ internal sealed partial class MainWindow:Window {
         var s=new Slider{Template=track,Background=soft,Minimum=min,Maximum=max,Value=value,IsMoveToPointEnabled=true,VerticalAlignment=VerticalAlignment.Center,Foreground=highlight};
         AutomationProperties.SetName(s,label);s.ValueChanged+=delegate{set(s.Value);Backdrop();};s.LostMouseCapture+=delegate{SaveLook();};s.KeyUp+=delegate{SaveLook();};g.Children.Add(s);Add(g,1);
     }
+    static int ClearCopies(string dir,string current){
+        if(!Directory.Exists(dir))return 0;
+        if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException();
+        int count=0;
+        foreach(string file in Directory.GetFiles(dir,"*.png")){
+            Guid id;
+            if(!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file),"N",out id)||
+                string.Equals(file,current,StringComparison.OrdinalIgnoreCase)||
+                (File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)continue;
+            File.Delete(file);count++;
+        }
+        return count;
+    }
     void Looks(){
         Header("背景与外观","设置");
         Choices(new[]{"晨汐","月澜","暮樱"},photo=="lake.jpg"&&!follow?Array.IndexOf(new[]{"#00816F","#6653DC","#CA2964"},custom):-1,i=>{Preset(i);Look();});
@@ -559,11 +572,22 @@ internal sealed partial class MainWindow:Window {
         if(material!=1)SliderRow("背景模糊",blur,0,50,v=>blur=v);
         if(material!=1)SliderRow("面板透明度",1-tint,0,.44,v=>tint=1-v);else Hint("切换到云母或亚克力可调节透明度。");
 
-        Hint("可直接将本地照片拖到窗口，选择“完成”后保存。");
+        Hint("拖入本地图片并保存后，会在本机保留副本。");
+        if(recent.Any(a=>Path.IsPathRooted(a.file))||Directory.Exists(Path.Combine(Path.GetDirectoryName(prefs),"Wallpapers")))
+            Row("清理壁纸历史与旧缓存","\uE74D",()=>Confirm("清空最近使用记录并删除旧壁纸缓存，保留当前壁纸和外部原图。此操作无法撤销。",()=>{
+                if(demo)return;
+                try{
+                    int count=ClearCopies(Path.Combine(Path.GetDirectoryName(prefs),"Wallpapers"),photo);
+                    File.Delete(HistoryFile);recent.Clear();Go("外观");Notify("已清空历史，删除 "+count+" 张缓存图片");
+                }catch{Notify("部分缓存未清理，请检查文件权限");}
+            }));
     }
-    async void Auto(bool enable){
+    async void Auto(bool enable,bool confirmed=false){
         if(busy)return;
         if(enable&&(!cfg.Remember||cfg.Password==""||cfg.User=="")){ShowAccount();Notify("请先记住账号密码并保存，再开启自动连接");return;}
+        if(enable&&!installed&&!confirmed){
+            Confirm("将请求管理员权限，安装开机后台并保存加密凭据。后台可在登录 Windows 前认证，会停止原天翼客户端并把原服务改为手动启动。可在后台服务中移除，期间可能断网。",()=>Auto(true,true));return;
+        }
         busy=true;
         try{
             var s=Clone(cfg);s.Automatic=enable;
@@ -573,7 +597,7 @@ internal sealed partial class MainWindow:Window {
         }catch{Notify("自动连接设置未保存");}finally{busy=false;}
     }
     void Confirm(string text,Action ok){
-        body.Children.Clear();Header("确认操作",page);Add(T(text),22);
+        scroll.ScrollToTop();body.Children.Clear();Header("确认操作",page);Add(T(text),22);
         Primary("继续",()=>{Go(page);ok();});Row("取消","\uE711",()=>Go(page));
     }
     async void Admin(string arg){
@@ -592,16 +616,61 @@ internal sealed partial class MainWindow:Window {
         Hint(installed?"关闭窗口不影响后台。当前后台接口 "+snap.Version:"从托盘退出程序将停止连接。");
         Row("开机自动连接","\uE7E8",()=>Auto(!cfg.Automatic),"",cfg.Automatic);
         if(installed){
-            if(snap.Version!="2.1.0")Row("更新后台","\uE895",()=>Confirm("更新会备份旧程序并短暂断网。",()=>Admin("--update")));
+            if(snap.Version!="2.1.1")Row("更新后台","\uE895",()=>Confirm("更新会备份旧程序并短暂断网。",()=>Admin("--update")));
             Row("移除开机后台","\uE74D",()=>Confirm("将停止连接并恢复原客户端的启动类型。",()=>Admin("--remove-auto")));
         }
+    }
+    internal static bool Welcome(){
+        string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CampusLink");
+        string flag=Path.Combine(dir,"notice-v1.seen");
+        if(File.Exists(flag))return true;
+        if(Notice(null).ShowDialog()!=true)return false;
+        try{Directory.CreateDirectory(dir);File.WriteAllText(flag,"1");}catch(IOException){}catch(UnauthorizedAccessException){}
+        return true;
+    }
+    static Window Notice(Window owner){
+        var w=new Window{Title="Lunagi · 使用与隐私",Width=412,SizeToContent=SizeToContent.Height,
+            MaxHeight=SystemParameters.WorkArea.Height,ResizeMode=ResizeMode.NoResize,Icon=ReadPhoto("Mark.png"),
+            Background=Brushes.White,FontFamily=new FontFamily("Microsoft YaHei UI"),
+            WindowStartupLocation=owner==null?WindowStartupLocation.CenterScreen:WindowStartupLocation.CenterOwner};
+        if(owner!=null)w.Owner=owner;
+        var stack=new StackPanel{Margin=new Thickness(26)};
+        w.Content=new ScrollViewer{Content=stack,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        stack.Children.Add(new Image{Source=w.Icon,Height=54,Width=54});
+        stack.Children.Add(new TextBlock{Text=owner==null?"欢迎使用 Lunagi":"使用与隐私",FontSize=22,FontWeight=FontWeights.Bold,
+            HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,10,0,4)});
+        foreach(string text in new[]{
+            "这是非官方校园网助手。请仅使用本人获准使用的账号，遵守学校和运营商规定。连接可能中断，费用仍按套餐计算。",
+            "认证时会向校园网认证系统发送账号凭据和设备、网络信息。部分入口使用 HTTP。请在可信网络下使用。",
+            "记住密码会在本机加密保存凭据。请勿在公共电脑上启用。开机后台会在登录前联网，安装时会调整原客户端服务。",
+            "本机保留近期连接事件和自选壁纸副本。反馈前请检查截图和日志。完整说明可在下方离线查看。"}){
+            stack.Children.Add(new TextBlock{Text=text,FontSize=14,LineHeight=22,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,0)});
+        }
+        var more=new Expander{Header="使用声明与隐私说明全文",Margin=new Thickness(0,16,0,14)};
+        string details="";
+        foreach(var file in new[]{"DISCLAIMER.md","PRIVACY.md"}){
+            using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream(file))
+                if(input!=null)using(var reader=new StreamReader(input))details+=reader.ReadToEnd()+"\n";
+        }
+        more.Content=new TextBlock{Text=details.Replace("# ",""),TextWrapping=TextWrapping.Wrap,LineHeight=21};
+        stack.Children.Add(more);
+        var buttons=new DockPanel();stack.Children.Add(buttons);
+        if(owner==null){
+            var exit=new Button{Content=new TextBlock{Text="退出",TextAlignment=TextAlignment.Center},Width=92,Height=42,Tag=new CornerRadius(10),Template=buttonSkin,Background=Brushes.WhiteSmoke};
+            exit.Click+=delegate{w.DialogResult=false;};buttons.Children.Add(exit);
+        }
+        var ok=new Button{Content=new TextBlock{Text=owner==null?"我已了解，开始使用":"返回",TextAlignment=TextAlignment.Center},Height=42,Tag=new CornerRadius(10),Template=buttonSkin,
+            Background=Brushes.SlateBlue,Foreground=Brushes.White,Margin=new Thickness(6,0,0,0)};
+        ok.Click+=delegate{w.DialogResult=true;};buttons.Children.Add(ok);
+        return w;
     }
     void About(){
         Header("关于","设置");
         Add(new Image{Source=ReadPhoto("Mark.png"),Width=88,Height=88},32);Add(T("Lunagi",25,ink,true,true));
-        Add(T("3.1.0   ·   初月 First Moon",14,muted,false,true));
+        Add(T("3.1.1   ·   初月 First Moon",14,muted,false,true));
         Hint("校园网连接工具，基于 EsurfingGo 开发。");
         Row("后台服务","\uE713",()=>Go("服务"),installed?snap.Version:"未安装");
+        Row("使用与隐私","\uE72E",()=>Notice(this).ShowDialog());
         Row("退出界面","\uE8BB",()=>{quit=true;Close();});
     }
 
@@ -663,7 +732,7 @@ internal sealed partial class MainWindow:Window {
     internal MainWindow(Settings incoming,bool preview=false){
         demo=preview;installed=!demo&&App.Installed;cfg=incoming??Store.Read();
         user.Text=cfg.User;pass.Password=cfg.Password;remember=cfg.Remember;
-        Title="Lunagi 3.1 · 校园连接";Icon=ReadPhoto("Mark.png");
+        Title="Lunagi 3.1.1 · 校园连接";Icon=ReadPhoto("Mark.png");
         WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;ResizeMode=ResizeMode.NoResize;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         double scale=Math.Min(1,Math.Min((SystemParameters.WorkArea.Height-18)/680,(SystemParameters.WorkArea.Width-8)/426));
@@ -716,7 +785,7 @@ internal sealed partial class MainWindow:Window {
         Closing+=(s,e)=>{if(!quit){e.Cancel=true;Hide();}};
         Closed+=delegate{tick.Stop();hide.Stop();delay.Stop();quick.IsOpen=false;SystemEvents.PowerModeChanged-=Power;SystemEvents.UserPreferenceChanged-=Personal;tray.Dispose();if(badge!=null)badge.Dispose();appIcon.Dispose();if(local!=null)local.Dispose();};
         tick.Tick+=async delegate{await Poll();};
-        Loaded+=async delegate{await Poll();tick.Start();if(incoming!=null||(!installed&&cfg.Automatic&&cfg.User!=""))Command(true);if(installed&&snap.Version!=""&&snap.Version!="2.1.0")Notify("后台可更新，请前往设置中的后台服务");};
+        Loaded+=async delegate{await Poll();tick.Start();if(incoming!=null||(!installed&&cfg.Automatic&&cfg.User!=""))Command(true);if(installed&&snap.Version!=""&&snap.Version!="2.1.1")Notify("后台可更新，请前往设置 → 关于 → 后台服务");};
     }
 #if PREVIEW
     internal static void Preview(string folder){
@@ -755,6 +824,22 @@ internal sealed partial class MainWindow:Window {
             w.snap=new Snapshot{State="online",Desired=true,Installed=true,Message="已连接校园网",Since=DateTime.UtcNow.AddMinutes(-84).Ticks};
             for(int i=0;i<3;i++){w.Preset(i);w.Go("连接");shot(new[]{"晨汐","月澜","暮樱"}[i]);}
             File.WriteAllText(Path.Combine(folder,"smoke.txt"),"PASS navigation, network mode, account, custom slider, cancel photo, retry, cancel forget");
+            var notice=Notice(null);
+            notice.WindowStartupLocation=WindowStartupLocation.Manual;notice.Left=-5000;notice.Top=-5000;
+            notice.ContentRendered+=delegate{
+                var wrap=(StackPanel)((ScrollViewer)notice.Content).Content;
+                var more=wrap.Children.OfType<Expander>().Single();
+                if(!((TextBlock)more.Content).Text.Contains("DPAPI"))throw new Exception("Privacy resource missing");
+                click(((DockPanel)wrap.Children[wrap.Children.Count-1]).Children.OfType<Button>().Last());
+            };
+            if(notice.ShowDialog()!=true)throw new Exception("Notice");
+            var cache=Directory.CreateDirectory(Path.Combine(folder,Guid.NewGuid().ToString("N"))).FullName;
+            var keep=Path.Combine(cache,Guid.NewGuid().ToString("N")+".png");
+            var original=Path.Combine(cache,"original.png");
+            foreach(var path in new[]{keep,original,Path.Combine(cache,Guid.NewGuid().ToString("N")+".png")})File.WriteAllText(path,"test");
+            if(ClearCopies(cache,keep)!=1||!File.Exists(keep)||!File.Exists(original))throw new Exception("Cache cleanup");
+            File.Delete(keep);File.Delete(original);Directory.Delete(cache);
+            File.AppendAllText(Path.Combine(folder,"smoke.txt"),", privacy and cache");
             w.Close();app.Shutdown();
         }catch(Exception ex){File.WriteAllText(Path.Combine(folder,"error.txt"),ex.ToString());Environment.ExitCode=1;}
     }

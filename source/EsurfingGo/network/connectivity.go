@@ -7,7 +7,6 @@ import (
 	"esurfing/model"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,7 +58,7 @@ type ConfigResult struct {
 }
 
 // DetectConfig performs captive portal detection and parses configuration.
-// verbose controls whether detailed diagnostic logs are printed (set true on status changes).
+// The verbose parameter remains for caller compatibility. Never log portal data.
 func DetectConfig(state StateProvider, verbose bool) ConfigResult {
 	return DetectConfigWithClient(nil, state, verbose)
 }
@@ -67,10 +66,6 @@ func DetectConfig(state StateProvider, verbose bool) ConfigResult {
 // DetectConfigWithClient performs captive portal detection and parses configuration.
 // If httpClient is nil, a default client will be created.
 func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbose bool) ConfigResult {
-	if verbose {
-		log.Printf("[DetectConfig] Starting captive portal detection, Primary URL: %s", captiveURLPrimary)
-		log.Printf("[DetectConfig] Client-ID: %s", state.GetClientID())
-	}
 
 	client := httpClient
 	if client == nil {
@@ -88,13 +83,9 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 
 	const maxAttempts = 6 // 1 initial + up to 5 JS redirects
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if attempt > 0 {
-			log.Printf("[DetectConfig] Following JS redirect #%d: %s", attempt, currentURL)
-		}
 
 		httpReq, err := http.NewRequest("GET", currentURL, nil)
 		if err != nil {
-			log.Printf("[DetectConfig] Failed to create request for %s: %v", currentURL, err)
 			return ConfigResult{Status: StatusRequestError}
 		}
 		httpReq.Header.Set("User-Agent", userAgent)
@@ -104,9 +95,7 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 
 		httpResp, err := client.Do(httpReq)
 		if err != nil {
-			log.Printf("[DetectConfig] HTTP request failed for %s: %v", currentURL, err)
 			if attempt == 0 && currentURL == captiveURLPrimary {
-				log.Printf("[DetectConfig] 尝试备用探测地址: %s", captiveURLBackup)
 				currentURL = captiveURLBackup
 				continue
 			}
@@ -115,38 +104,18 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 		body, err := io.ReadAll(httpResp.Body)
 		httpResp.Body.Close()
 		if err != nil {
-			log.Printf("[DetectConfig] Failed to read response body: %v", err)
 			return ConfigResult{Status: StatusRequestError}
 		}
 
 		resp = httpResp
 		content = string(body)
 
-		if verbose {
-			log.Printf("[DetectConfig] [Attempt %d] URL: %s", attempt+1, currentURL)
-			log.Printf("[DetectConfig] [Attempt %d] Status: %d %s", attempt+1, resp.StatusCode, resp.Status)
-			log.Printf("[DetectConfig] [Attempt %d] Final URL: %s", attempt+1, resp.Request.URL.String())
-			for k, v := range resp.Header {
-				log.Printf("[DetectConfig] [Attempt %d] Header: %s = %s", attempt+1, k, strings.Join(v, ", "))
-			}
-			log.Printf("[DetectConfig] [Attempt %d] Body length: %d bytes", attempt+1, len(body))
-			if len(content) <= 2000 {
-				log.Printf("[DetectConfig] [Attempt %d] Body: %s", attempt+1, content)
-			} else {
-				log.Printf("[DetectConfig] [Attempt %d] Body (first 2000 chars): %s", attempt+1, content[:2000])
-			}
-		}
-
 		if resp.StatusCode < 200 || resp.StatusCode >= 400 {
-			log.Printf("[DetectConfig] Unexpected status code: %d", resp.StatusCode)
 			return ConfigResult{Status: StatusRequestError}
 		}
 
 		// HTTP 204 = network is truly connected (generate_204 standard response)
 		if resp.StatusCode == 204 {
-			if verbose {
-				log.Println("[DetectConfig] Got HTTP 204 — network is truly connected")
-			}
 			return ConfigResult{Status: StatusSuccess}
 		}
 
@@ -156,21 +125,12 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 		// Check for ESurfing portal config tags
 		portalConfig = utils.ExtractBetweenTags(content, portalStartTag, portalEndTag)
 		if portalConfig != "" {
-			if verbose {
-				log.Printf("[DetectConfig] Portal config found (%d chars)", len(portalConfig))
-				if len(portalConfig) <= 1000 {
-					log.Printf("[DetectConfig] Portal config: %s", portalConfig)
-				}
-			}
 			break
 		}
 
 		// No config found — try to extract a JavaScript redirect URL
 		jsURL := extractJSRedirect(content)
 		if jsURL == "" {
-			if verbose {
-				log.Printf("[DetectConfig] [Attempt %d] No portal config and no JS redirect found", attempt+1)
-			}
 			break
 		}
 		currentURL = jsURL
@@ -179,19 +139,7 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 	// After the loop: check if we found portal config
 	if portalConfig == "" {
 		if len(content) > 0 {
-			log.Printf("[DetectConfig] Captive portal detected (HTTP %d with HTML body) but ESurfing portal config not found", resp.StatusCode)
-			log.Printf("[DetectConfig] Expected config between tags: %q ... %q", portalStartTag, portalEndTag)
-			log.Printf("[DetectConfig] Last URL: %s", currentURL)
-			snippet := content
-			if len(snippet) > 500 {
-				snippet = snippet[:500]
-			}
-			log.Printf("[DetectConfig] Last page content (up to 500 chars): %s", snippet)
-			log.Printf("[DetectConfig] This may be a non-ESurfing portal or the portal page has a different format")
 			return ConfigResult{Status: StatusRequestError}
-		}
-		if verbose {
-			log.Println("[DetectConfig] Empty response, network appears connected")
 		}
 		return ConfigResult{Status: StatusSuccess}
 	}
@@ -203,28 +151,17 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 
 	result.AuthURL = extractXMLTag(portalConfig, "auth-url")
 	result.TicketURL = extractXMLTag(portalConfig, "ticket-url")
-	if verbose {
-		log.Printf("[DetectConfig] AuthURL: %s", result.AuthURL)
-		log.Printf("[DetectConfig] TicketURL: %s", result.TicketURL)
-	}
 
 	// Parse extra config URLs from funcfg elements
 	parseFuncCfg(portalConfig, result.ExtraCfgURL)
-	if verbose {
-		for k, v := range result.ExtraCfgURL {
-			log.Printf("[DetectConfig] ExtraCfg: %s = %s", k, v)
-		}
-	}
 
 	if result.AuthURL == "" || result.TicketURL == "" {
-		log.Printf("[DetectConfig] Missing AuthURL or TicketURL (auth=%q, ticket=%q)", result.AuthURL, result.TicketURL)
 		return ConfigResult{Status: StatusRequestError}
 	}
 
 	// Parse userIp and acIp from ticket URL
 	parsedURL, err := url.Parse(result.TicketURL)
 	if err != nil {
-		log.Printf("[DetectConfig] Failed to parse TicketURL: %v", err)
 		return ConfigResult{Status: StatusRequestError}
 	}
 
@@ -232,12 +169,7 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 	result.AcIP = parsedURL.Query().Get("wlanacip")
 
 	if result.UserIP == "" || result.AcIP == "" {
-		log.Printf("[DetectConfig] Missing UserIP or AcIP in TicketURL query params")
 		return ConfigResult{Status: StatusRequestError}
-	}
-
-	if verbose {
-		log.Printf("[DetectConfig] UserIP: %s, AcIP: %s", result.UserIP, result.AcIP)
 	}
 
 	// Extract area/schoolid/domain — the redirectInterceptor sets them on state
@@ -256,9 +188,6 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 		result.Domain = domain
 	} else if domain := getCDCHeader(resp, "Domain"); domain != "" {
 		result.Domain = domain
-	}
-	if verbose {
-		log.Printf("[DetectConfig] Area: %q, SchoolID: %q, Domain: %q", result.Area, result.SchoolID, result.Domain)
 	}
 
 	return result
@@ -297,21 +226,12 @@ func getCDCHeader(resp *http.Response, name string) string {
 // extractAndSetCDCHeaders extracts CDC routing headers from a response and sets them on state.
 func extractAndSetCDCHeaders(resp *http.Response, state StateProvider, verbose bool) {
 	if area := getCDCHeader(resp, "Area"); area != "" {
-		if verbose {
-			log.Printf("[DetectConfig] CDC header Area=%s", area)
-		}
 		state.SetArea(area)
 	}
 	if schoolID := getCDCHeader(resp, "SchoolId"); schoolID != "" {
-		if verbose {
-			log.Printf("[DetectConfig] CDC header SchoolId=%s", schoolID)
-		}
 		state.SetSchoolID(schoolID)
 	}
 	if domain := getCDCHeader(resp, "Domain"); domain != "" {
-		if verbose {
-			log.Printf("[DetectConfig] CDC header Domain=%s", domain)
-		}
 		state.SetDomain(domain)
 	}
 }

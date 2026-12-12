@@ -1,9 +1,12 @@
 package network
 
 import (
+	"bytes"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -70,5 +73,32 @@ func TestPostRedirectPreservesBody(t *testing.T) {
 	}
 	if respBody != payload {
 		t.Fatalf("Post response body = %q, want %q", respBody, payload)
+	}
+}
+
+func TestPostOmitsPrivateDiagnostics(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Private-Test", "test-only")
+		w.WriteHeader(http.StatusForbidden)
+		if r.URL.Path == "/body" {
+			io.WriteString(w, "private-response")
+		}
+	}))
+	defer server.Close()
+	for _, path := range []string{"/body", "/empty"} {
+		body, err := Post(server.Client(), server.URL+path+"?marker=private-url", "private-request", &testState{}, nil)
+		if path == "/body" && (err != nil || body != "private-response") {
+			t.Fatal("unexpected body handling")
+		}
+		if path == "/empty" && (err == nil || err.Error() != "HTTP 403; empty response") {
+			t.Fatal("expected status without headers")
+		}
+	}
+	if strings.Contains(output.String(), "private-") {
+		t.Fatal("private diagnostic output")
 	}
 }

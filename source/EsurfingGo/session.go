@@ -3,7 +3,6 @@ package main
 import (
 	"esurfing/cipher"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 )
@@ -24,7 +23,6 @@ func NewSession() *Session {
 
 // Initialize parses the ZSM response bytes and initializes the cipher.
 func (s *Session) Initialize(zsm []byte) {
-	log.Println("Initializing Session...")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initialized = s.load(zsm)
@@ -104,20 +102,14 @@ func extractAlgoIDFromZSM(zsm []byte) (string, bool) {
 
 func (s *Session) load(zsm []byte) bool {
 	if len(zsm) == 0 {
-		log.Printf("[Session] 无效的 ZSM 数据")
 		return false
 	}
-
-	hexLen := min(len(zsm), 200)
-	log.Printf("[Session] ZSM 长度: %d, 前 %d 字节 Hex: %X", len(zsm), hexLen, zsm[:hexLen])
 
 	algoID, ok := extractAlgoIDFromZSM(zsm)
 	if !ok {
-		report("diagnostic", fmt.Sprintf("认证算法数据：%d 字节，格式头 %X", len(zsm), zsm[:min(len(zsm), 8)]))
-		log.Printf("[Session] 无法从 ZSM 中提取 Algo-ID")
+		report("diagnostic", fmt.Sprintf("认证算法数据：%d 字节", len(zsm)))
 		return false
 	}
-	log.Printf("[Session] 成功提取 Algo-ID: %s", algoID)
 	report("algorithm", "服务器算法标识："+algoID)
 
 	c, err := cipher.NewCipher(algoID)
@@ -126,7 +118,7 @@ func (s *Session) load(zsm []byte) bool {
 	if err != nil {
 		s.candidates, err = cipher.NewWindowsZSMCiphers(zsm)
 		if err != nil {
-			report("error", "Windows 动态算法解析失败："+err.Error())
+			report("error", "Windows 动态算法解析失败。")
 			return false
 		}
 		c = s.candidates[0]
