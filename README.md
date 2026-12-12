@@ -1,15 +1,26 @@
-# CampusLink 校园连接
+<p align="center"><img src="source/Mark.png" width="92" alt="Lunagi"></p>
 
-一个基于现有开源认证客户端开发的 Windows 校园网连接工具。当前版本针对广东天翼校园网络进行适配和本机验证，不是天翼官方软件，也不能保证适用于所有学校。
+# Lunagi · 月澜
 
-## 功能
+**安静地，保持连接。**  Windows 校园网连接助手，原名 CampusLink。3.1 初月（First Moon）适配广东天翼校园的部分网络环境，非官方客户端。未验证其他学校，暂不支持需要短信验证码的流程。
 
-- 简化的 Windows Forms 界面：账号、密码、连接状态和连接按钮。
-- 自动选择校园网物理网卡；网卡、认证入口和日志收在高级设置中。
-- 账号密码通过 Windows DPAPI 加密保存，并限制配置目录访问权限。
-- 可安装 `CampusLinkAuto` Windows 服务，在用户登录前等待网卡就绪并自动认证。
-- 后台保活与暂时断线重试；关闭界面不会停止已安装的后台服务。
-- 本机已验证无需短信验证码的账号，因此此版本不展示验证码输入，也不执行短信验证码流程。
+| 晨汐 | 月澜 | 暮樱 |
+| :---: | :---: | :---: |
+| ![晨汐](docs/tide.png) | ![月澜](docs/moon.png) | ![暮樱](docs/sunset.png) |
+
+截图使用模拟账号。首次使用默认月澜，升级沿用原有外观偏好。
+
+## 快速开始
+
+1. 在 [发行页](https://github.com/moonkagariqaq/CampusLink/releases) 找到 **v3.1.0** 后下载 Windows x64 压缩包。若只有 v2.0.1，请按下方说明从源码构建新版。
+2. 解压运行 Lunagi.exe，输入自己的校园账号和密码，点连接。程序未签名，请核对来源与 SHA256SUMS.txt。
+3. 通常保留智能自动即可。需要指定网卡、电脑直连或路由器时，打开设置中的网络连接。
+
+点击首页的脱敏账号可以修改登录信息。等待重连时可立即重试或查看诊断。设置中的背景与外观可切换主题、调整模糊、拖动和缩放本地壁纸。自选图片副本保存在 %LOCALAPPDATA%\CampusLink\Wallpapers。
+
+## 从 CampusLink 升级
+
+先退出旧版托盘界面，保留已安装的 CampusLinkAuto 服务。3.1 可沿用 2.3 版的 2.1.0 后台接口。更早的后台可能需要在「设置 → 关于 Lunagi → 后台服务」手动更新，期间可能短暂断网。请保留旧版并在本机操作。关闭记忆账号会同时关闭开机自动连接。密码由 Windows DPAPI 加密保存。
 
 ## 来源与致谢
 
@@ -30,7 +41,8 @@
 ## 目录
 
 ```text
-source/CampusLink.cs           界面、设置、服务及认证进程管理
+source/Mobile.cs               WPF 界面与主题
+source/CampusLink.cs           启动、设置、服务及认证进程管理
 source/EsurfingGo/             修改后的 Go 认证核心
 source/Build.ps1               Windows 构建脚本
 extras/CampusHotspotLogon.cs   可选的登录后自动热点工具
@@ -46,15 +58,15 @@ NOTICE.txt                    来源与修改说明
 ./source/Build.ps1
 ```
 
-脚本先运行认证主包、network 和 utils 的测试，再编译核心与界面。生成的 `CampusLink.exe` 内嵌认证模块，独立 `campus-core.exe` 主要用于开发。
+脚本先运行认证主包、network 和 utils 的测试，再编译核心与界面。生成的 `Lunagi.exe` 内嵌认证模块，独立 `campus-core.exe` 主要用于开发。
 
 完整 cipher 测试曾在开发机器上受到安全软件阻止，因此这里不声称完整测试套件全部通过。不需要关闭安全防护来使用本项目。
 
 ## 使用
 
-打开 `CampusLink.exe`，输入自己的账号密码，选择是否记忆和自动连接。首次安装开机后台需确认 Windows 管理员提示。后台服务使用 `LocalService` 账户，程序位于 `%ProgramData%\CampusLink\bin`，加密设置位于 `%ProgramData%\CampusLink\data`。
+打开 `Lunagi.exe`，输入自己的账号密码，选择是否记忆和自动连接。首次安装开机后台需确认 Windows 管理员提示。后台服务使用 `LocalService` 账户，程序位于 `%ProgramData%\CampusLink\bin`，加密设置位于 `%ProgramData%\CampusLink\data`。
 
-安装后台会停止原天翼客户端并将其服务改为手动启动，避免两个客户端同时认证。高级设置可以移除 CampusLink 后台并恢复原服务此前的启动类型。关闭窗口只隐藏界面；要停止当前连接，点击“断开连接”。仍启用自动连接时，下次启动系统会重新连接。
+安装后台会停止原天翼客户端并将其服务改为手动启动，避免两个客户端同时认证。高级设置可以移除 CampusLink 后台并恢复原服务此前的启动类型。关闭窗口只隐藏界面；要停止当前连接，点击首页电源按钮。仍启用自动连接时，下次启动系统会重新连接。
 
 ## 热点和 Clash
 
@@ -67,3 +79,8 @@ Windows 热点共享和 TUN 可能存在转发/路由冲突，不能仅通过更
 仓库不包含实际校园账号密码、DPAPI 配置、订阅链接、Clash 密钥或运行日志。请勿将 `%ProgramData%\CampusLink\data`、个人 `.env` 或本地日志上传到 GitHub。
 
 DPAPI 加密不是对本机管理员的绝对隔离。请仅在自己的 Windows 账户和授权网络上使用。网络认证逻辑仍依赖校园服务器，账号失效、服务器变更或需要短信验证时，需要另行适配。
+
+
+## 美术与协作
+
+内置照片来源和许可见 NOTICE.txt。Made with ♡ by moonkagariqaq & Codex.

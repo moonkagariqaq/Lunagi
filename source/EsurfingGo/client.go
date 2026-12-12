@@ -20,17 +20,19 @@ func xmlEscape(s string) string {
 
 // Client manages the authentication lifecycle.
 type Client struct {
-	options       Options
-	states        *States
-	session       *Session
-	httpClient    *http.Client
-	keepURL       string
-	termURL       string
-	keepRetry     string
-	retryCount    int
-	tick          int64
-	lastStatus    network.ConnectivityStatus
-	statusChanged bool
+	wake              chan struct{}
+	options           Options
+	states            *States
+	session           *Session
+	httpClient        *http.Client
+	keepURL           string
+	termURL           string
+	keepRetry         string
+	retryCount        int
+	nextHeartbeat     time.Time
+	heartbeatFailures int
+	lastStatus        network.ConnectivityStatus
+	statusChanged     bool
 }
 
 // Options holds login credentials.
@@ -45,6 +47,7 @@ type Options struct {
 func NewClient(opts Options, states *States, session *Session, baseTransport ...http.RoundTripper) *Client {
 	httpClient := network.NewHTTPClient(states, baseTransport...)
 	return &Client{
+		wake:          make(chan struct{}, 1),
 		options:       opts,
 		states:        states,
 		session:       session,
@@ -54,26 +57,53 @@ func NewClient(opts Options, states *States, session *Session, baseTransport ...
 	}
 }
 
+const fallbackHeartbeatSeconds = 180
+const heartbeatConfirmDelay = 15 * time.Second
+
+func configuredHeartbeatSeconds(value string) int {
+	seconds, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || seconds < 1 || seconds > 3600 {
+		return fallbackHeartbeatSeconds
+	}
+	return seconds
+}
+
+// recordHeartbeat returns true after two consecutive failures. The caller
+// leaves the session intact so main can attempt the normal logout on exit.
+func (c *Client) recordHeartbeat(now time.Time, err error) bool {
+	if err == nil {
+		c.heartbeatFailures = 0
+		c.nextHeartbeat = now.Add(time.Duration(configuredHeartbeatSeconds(c.keepRetry)) * time.Second)
+		return false
+	}
+	c.heartbeatFailures++
+	c.nextHeartbeat = now.Add(heartbeatConfirmDelay)
+	return c.heartbeatFailures >= 2
+}
+
 // Run starts the main client loop.
 func (c *Client) Run() {
 	for c.states.IsRunning() {
 		if c.states.IsLogged() {
-			nowMs := time.Now().UnixMilli()
-			retryMs, err := strconv.ParseInt(c.keepRetry, 10, 64)
-			if err == nil && retryMs > 0 && nowMs-c.tick >= retryMs*1000 {
-				log.Println("[Client] Sending heartbeat...")
-				if err := c.heartbeat(c.states.GetTicket()); err != nil {
-					log.Printf("[Client] Heartbeat error: %v", err)
-					publicFailure("心跳", err)
-					c.states.SetLogged(false)
-					c.session.Free()
-					c.states.SetAlgoID("00000000-0000-0000-0000-000000000000")
-					c.statusChanged = true
-					continue
+			select {
+			case <-c.wake:
+				c.nextHeartbeat = time.Time{}
+			default:
+			}
+			if !time.Now().Before(c.nextHeartbeat) {
+				err := c.heartbeat(c.states.GetTicket())
+				if !c.states.IsRunning() {
+					return
 				}
-				log.Printf("[Client] Heartbeat OK, next retry: %ss", c.keepRetry)
-				report("heartbeat", "心跳成功，连接保持中。")
-				c.tick = time.Now().UnixMilli()
+				if c.recordHeartbeat(time.Now(), err) {
+					report("reconnecting", "连续两次心跳失败，正在清理旧会话后自动重连。")
+					return
+				}
+				if err != nil {
+					report("checking", "校园网暂未响应，15 秒后再次确认。")
+				} else {
+					report("heartbeat", "心跳成功，连接保持中。")
+				}
 			}
 			c.pause(time.Second)
 			continue
@@ -123,10 +153,12 @@ func (c *Client) Run() {
 			if c.statusChanged {
 				log.Println("[Client] Request Error - see detailed logs above")
 			}
-			if c.statusChanged {
-				report("error", "认证入口不可达或返回格式不兼容，稍后重试。")
+			if status.Message != "" {
+				report("error", "未识别校园网出口，请检查路由器 WAN IP。")
+			} else {
+				report("error", "认证入口暂时不可用。")
 			}
-			c.pause(15 * time.Second)
+			return
 		}
 	}
 }
@@ -134,7 +166,14 @@ func (c *Client) Run() {
 func (c *Client) pause(d time.Duration) {
 	deadline := time.Now().Add(d)
 	for c.states.IsRunning() && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-c.wake:
+			if c.states.IsLogged() {
+				c.nextHeartbeat = time.Time{}
+			}
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 
@@ -181,7 +220,11 @@ func (c *Client) authorization() {
 
 	if err := c.login(code); err != nil {
 		log.Printf("[Client] Login error: %v", err)
-		publicFailure("登录", err)
+		if strings.HasPrefix(err.Error(), "response-code: ") {
+			report("rejected", "服务器拒绝登录，请核对账号、出口地址或旧会话。")
+		} else {
+			publicFailure("登录", err)
+		}
 		c.states.SetRunning(false)
 		return
 	}
@@ -194,7 +237,7 @@ func (c *Client) authorization() {
 		return
 	}
 
-	c.tick = time.Now().UnixMilli()
+	c.recordHeartbeat(time.Now(), nil)
 	c.states.SetLogged(true)
 	log.Println("[Client] The login has been authorized.")
 	report("online", "认证成功，正在维持校园网连接。")

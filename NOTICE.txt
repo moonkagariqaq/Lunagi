@@ -27,3 +27,7 @@ native algorithm variants, interoperability checks and Windows Forms UI.
 The original upstream logs are suppressed because they contain sensitive data.
 
 No user credentials are included in this distribution.
+
+照片为 Luca Bravo 的作品 https://unsplash.com/photos/zAjdgNXsMeg ，许可 https://unsplash.com/license
+
+另两张照片来自 https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05 和 https://images.unsplash.com/photo-1507525428034-b723cf961d3e 。

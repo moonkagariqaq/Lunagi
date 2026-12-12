@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
@@ -20,13 +19,15 @@ import (
 
 // Credentials arrive only through inherited stdin, never process arguments.
 type PipeCommand struct {
-	Action    string `json:"action"`
-	User      string `json:"user"`
-	Password  string `json:"password"`
-	Interface string `json:"interface"`
-	DNS       string `json:"dns"`
-	Portal    string `json:"portal"`
-	Code      string `json:"code"`
+	Action       string `json:"action"`
+	User         string `json:"user"`
+	Password     string `json:"password"`
+	Interface    string `json:"interface"`
+	DNS          string `json:"dns"`
+	Portal       string `json:"portal"`
+	Code         string `json:"code"`
+	Direct       bool
+	AutoPortalIP *bool `json:"autoPortalIP"`
 }
 
 var eventMu sync.Mutex
@@ -41,7 +42,11 @@ var responseCodeRE = regexp.MustCompile(`response-code: ([0-9]{1,10})`)
 
 func publicFailure(stage string, err error) {
 	if strings.HasPrefix(err.Error(), "HTTP ") {
-		report("error", stage+"失败："+err.Error())
+		message := stage + "失败：" + err.Error()
+		if strings.Contains(err.Error(), "server-code 102") {
+			message += "；请核对校园网出口 IP 和旧会话状态，该错误不能直接认定为密码错误。"
+		}
+		report("error", message)
 		return
 	}
 	code := responseCodeRE.FindStringSubmatch(err.Error())
@@ -66,6 +71,7 @@ func main() {
 	log.SetOutput(io.Discard)
 	list := flag.Bool("list", false, "List active IPv4 interfaces as JSON")
 	probe := flag.Bool("probe", false, "Discover portal without authenticating")
+	detectOnly := flag.Bool("detect-only", false, "Read portal configuration without ticket negotiation or login")
 	flag.Parse()
 	if *list {
 		ifaces, err := net.Interfaces()
@@ -131,39 +137,36 @@ func main() {
 		os.Exit(1)
 	}
 	states.SetMacAddress(actualIface.HardwareAddr.String())
-	entry, err := url.Parse(cfg.Portal)
-	if err != nil {
-		report("error", "认证入口地址无效")
-		os.Exit(1)
-	}
-	query := entry.Query()
-	if query.Get("wlanuserip") == "" {
-		addrs, _ := actualIface.Addrs()
-		for _, a := range addrs {
-			ip, _, e := net.ParseCIDR(a.String())
-			if e == nil && ip.To4() != nil {
-				query.Set("wlanuserip", ip.String())
-				break
-			}
+	localIP := ""
+	addrs, _ := actualIface.Addrs()
+	for _, a := range addrs {
+		ip, _, e := net.ParseCIDR(a.String())
+		if e == nil && ip.To4() != nil && !ip.IsLinkLocalUnicast() {
+			localIP = ip.String()
+			break
 		}
 	}
-	if query.Get("wlanacip") == "" && entry.Hostname() == "121.8.177.212" {
-		query.Set("wlanacip", "119.146.175.80")
-	}
-	entry.RawQuery = query.Encode()
-	if err := network.SetDetectionURL(entry.String()); err != nil {
+	if err := network.SetDetectionURL(cfg.Portal); err != nil {
 		report("error", "认证入口地址无效")
 		os.Exit(1)
 	}
+	if cfg.Direct {
+		network.SetDirectConnection()
+	}
+	network.SetPortalDiscovery(localIP, cfg.AutoPortalIP != nil && *cfg.AutoPortalIP)
 	if host, e := os.Hostname(); e == nil {
 		HostName = host
 	}
 	report("status", "已绑定校园网网卡："+cfg.Interface)
-	if *probe {
+	if *probe || *detectOnly {
 		result := network.DetectConfigWithClient(network.NewHTTPClient(states, transport), states, false)
 		switch result.Status {
 		case network.StatusRequireAuthorization:
+			report("status", "认证使用的校园网出口 IP："+result.UserIP)
 			report("probe", "识别到天翼认证入口，协议配置可读取。")
+			if *detectOnly {
+				return
+			}
 			states.SetSchoolID(result.SchoolID)
 			states.SetDomain(result.Domain)
 			states.SetArea(result.Area)
@@ -190,7 +193,11 @@ func main() {
 		case network.StatusSuccess:
 			report("probe", "网络已联网，当前没有返回认证入口。")
 		default:
-			report("error", "未能识别认证入口。")
+			if result.Message != "" {
+				report("error", result.Message)
+			} else {
+				report("error", "未能识别认证入口。")
+			}
 		}
 		return
 	}
@@ -218,6 +225,11 @@ func main() {
 				continue
 			}
 			switch cmd.Action {
+			case "check":
+				select {
+				case client.wake <- struct{}{}:
+				default:
+				}
 			case "stop":
 				stopFn()
 				return

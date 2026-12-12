@@ -55,6 +55,7 @@ type ConfigResult struct {
 	Domain      string
 	Area        string
 	ExtraCfgURL map[string]string
+	Message     string
 }
 
 // DetectConfig performs captive portal detection and parses configuration.
@@ -77,7 +78,10 @@ func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbos
 	}
 
 	// Fetch the initial URL, then follow JS redirects if needed
-	currentURL := captiveURLPrimary
+	currentURL, discoveryErr := resolvePortalEntry(client, captiveURLPrimary)
+	if discoveryErr != nil {
+		return ConfigResult{Status: StatusRequestError, Message: discoveryErr.Error()}
+	}
 	var resp *http.Response
 	var content string
 	var portalConfig string
