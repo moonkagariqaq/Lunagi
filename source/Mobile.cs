@@ -48,12 +48,13 @@ internal sealed partial class MainWindow:Window {
     class Uniform:System.Windows.Controls.Primitives.UniformGrid{public Uniform(){Rows=1;}}
     static Brush Paint(string hex){return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));}
     static Thickness Gap(double y=8){return new Thickness(0,y,0,0);}
-    static BitmapSource ReadPhoto(string name){
+    static BitmapSource ReadPhoto(string name,int previewWidth=0){
         bool builtin=new[]{"lake.jpg","forest.jpg","beach.jpg","Mark.png"}.Contains(name);
         if(!builtin&&(name.StartsWith(@"\\")||!Path.IsPathRooted(name)||new DriveInfo(Path.GetPathRoot(name)).DriveType==DriveType.Network))throw new IOException();
         using(var stream=builtin?Assembly.GetExecutingAssembly().GetManifestResourceStream(name):File.OpenRead(name)){
             var bmp=new BitmapImage();bmp.BeginInit();bmp.CacheOption=BitmapCacheOption.OnLoad;bmp.StreamSource=stream;
-            if(!builtin)bmp.DecodePixelWidth=1280;
+            if(previewWidth>0)bmp.DecodePixelWidth=previewWidth;
+            else if(!builtin)bmp.DecodePixelWidth=1280;
             bmp.EndInit();bmp.Freeze();return bmp;
         }
     }
@@ -329,10 +330,11 @@ internal sealed partial class MainWindow:Window {
         if(!forget&&(editUser.Text.Trim()==""||editPass.Password=="")){Notify("请输入账号和密码");return;}
         var s=Clone(cfg);s.User=forget?"":editUser.Text.Trim();s.Password=forget?"":editPass.Password;
         s.Remember=!forget&&editRemember;s.Automatic&=s.Remember;s.OwnerSid=System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
-        try{if(forget)Store.Forget(s,cfg.User);else Store.Save(s);}
+        bool complete=true;
+        try{if(forget)complete=Store.Forget(s,cfg.User);else Store.Save(s);}
         catch{Notify(forget?"未能完整清除，请检查配置文件权限":"账号保存失败");return;}
         cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;
-        CloseDrawer();Go(page);Notify(forget?"已忘记账号":"已保存，下次连接生效");
+        CloseDrawer();Go(page);Notify(!complete?"主配置已清除，个人旧配置无法清理":forget?"已忘记账号":"已保存，下次连接生效");
     }
     readonly Grid guide=new Grid{IsHitTestVisible=false};
     readonly Grid editing=new Grid();
@@ -548,7 +550,7 @@ internal sealed partial class MainWindow:Window {
         Choices(new[]{"晨汐","月澜","暮樱"},photo=="lake.jpg"&&!follow?Array.IndexOf(new[]{"#00816F","#6653DC","#CA2964"},custom):-1,i=>{Preset(i);Look();});
         var pics=new Uniform();
         foreach(string item in new[]{"lake.jpg","forest.jpg","beach.jpg"}){
-            string name=item;var thumb=new Border{CornerRadius=new CornerRadius(12),Background=new ImageBrush(ReadPhoto(name)){Stretch=Stretch.UniformToFill},BorderThickness=new Thickness(3),BorderBrush=name==photo?highlight:Brushes.Transparent,Height=66};
+            string name=item;var thumb=new Border{CornerRadius=new CornerRadius(12),Background=new ImageBrush(ReadPhoto(name,320)){Stretch=Stretch.UniformToFill},BorderThickness=new Thickness(3),BorderBrush=name==photo?highlight:Brushes.Transparent,Height=66};
             var b=B(thumb,()=>{Pick(name);},null,70);b.Margin=new Thickness(2,0,2,0);b.ToolTip=name=="lake.jpg"?"山湖":name=="forest.jpg"?"雾林":"海岸";pics.Children.Add(b);
         }
         Add(pics);
@@ -557,7 +559,7 @@ internal sealed partial class MainWindow:Window {
         var history=new Uniform();
         foreach(var item in recent.Where(a=>Path.IsPathRooted(a.file)&&File.Exists(a.file)).Take(6)){
             var file=item.file;
-            try{var pic=ReadPhoto(file);var tile=new Border{Height=42,CornerRadius=new CornerRadius(9),Background=new ImageBrush(pic){Stretch=Stretch.UniformToFill}};var b=B(tile,()=>Pick(file),null,44);b.Margin=new Thickness(2);history.Children.Add(b);}catch{}
+            try{var pic=ReadPhoto(file,240);var tile=new Border{Height=42,CornerRadius=new CornerRadius(9),Background=new ImageBrush(pic){Stretch=Stretch.UniformToFill}};var b=B(tile,()=>Pick(file),null,44);b.Margin=new Thickness(2);history.Children.Add(b);}catch{}
         }
         if(history.Children.Count>0){history.Columns=6;Add(history);}
         Choices(new[]{"浅色","深色","跟随系统"},theme=="系统"?2:theme=="深色"?1:0,i=>{theme=new[]{"浅色","深色","系统"}[i];Look();});
@@ -688,7 +690,7 @@ internal sealed partial class MainWindow:Window {
         bool desiredChanged=snap.Desired!=next.Desired;
         if(changed)quick.IsOpen=false;
         snap=next;
-        if(changed&&page=="连接"&&!editing.IsVisible)Go("连接",true);RefreshTime();
+        if(changed&&page=="连接"&&!editing.IsVisible)Go("连接",true);if(demo||IsVisible)RefreshTime();
         if(restored||beat)Ripple();if(restored)Notify("已连接校园网");
         if(tray==null)return;
         if(lastState!=snap.State||desiredChanged){
@@ -786,6 +788,10 @@ internal sealed partial class MainWindow:Window {
         SystemEvents.PowerModeChanged+=Power;SystemEvents.UserPreferenceChanged+=Personal;
         Closing+=(s,e)=>{if(!quit){e.Cancel=true;Hide();}};
         Closed+=delegate{tick.Stop();hide.Stop();delay.Stop();quick.IsOpen=false;SystemEvents.PowerModeChanged-=Power;SystemEvents.UserPreferenceChanged-=Personal;tray.Dispose();if(badge!=null)badge.Dispose();appIcon.Dispose();if(local!=null)local.Dispose();};
+        IsVisibleChanged+=async delegate{
+            tick.Interval=TimeSpan.FromSeconds(IsVisible?1:3);
+            if(IsVisible&&tick.IsEnabled){RefreshTime();await Poll();}
+        };
         tick.Tick+=async delegate{await Poll();};
         Loaded+=async delegate{await Poll();tick.Start();if(incoming!=null||(!installed&&cfg.Automatic&&cfg.User!=""))Command(true);if(installed&&snap.Version!=""&&snap.Version!="2.1.1")Notify("后台可更新，请前往设置 → 关于 → 后台服务");};
     }

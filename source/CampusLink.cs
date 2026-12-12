@@ -56,14 +56,23 @@ internal static class App {
     }
     internal static bool Installed {get {try {return ServiceController.GetServices().Any(s=>s.ServiceName==ServiceName);}catch{return false;}}}
     internal static string ExtractCore(string directory) {
-        byte[] bytes;
-        using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("campus-core"))
-        using(var m=new MemoryStream()){if(s==null)throw new IOException("认证模块缺失");s.CopyTo(m);bytes=m.ToArray();}
         Directory.CreateDirectory(directory);
-        string hash;using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
-        string path=Path.Combine(directory,"campus-core.exe");bool good=false;
-        if(File.Exists(path))using(var sha=SHA256.Create())using(var f=File.OpenRead(path))good=BitConverter.ToString(sha.ComputeHash(f)).Replace("-","")==hash;
-        if(!good)File.WriteAllBytes(path,bytes);
+        string path=Path.Combine(directory,"campus-core.exe");
+        using(var src=Assembly.GetExecutingAssembly().GetManifestResourceStream("campus-core")){
+            if(src==null)throw new IOException("认证模块缺失");
+            if(File.Exists(path)){
+                using(var sha=SHA256.Create())
+                using(var file=File.OpenRead(path)){
+                    if(file.Length==src.Length&&sha.ComputeHash(src).SequenceEqual(sha.ComputeHash(file)))return path;
+                }
+                src.Position=0;
+            }
+            string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))src.CopyTo(output);
+                if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+            }finally{if(File.Exists(temp))File.Delete(temp);}
+        }
         return path;
     }
     internal static async Task<bool> InstallFromUI(Settings settings) {
@@ -112,9 +121,14 @@ internal static class Store {
         string path=machine||File.Exists(MachineFile)?MachineFile:LocalFile;
         WriteFile(path,settings);
     }
-    internal static void Forget(Settings cleared,string user){
-        if(File.Exists(MachineFile))ClearMatching(LocalFile,user);
-        Save(cleared);
+    internal static bool Forget(Settings cleared,string user){
+        bool machine=File.Exists(MachineFile);
+        Save(cleared,machine);
+        return !machine||TryClearMatching(LocalFile,user);
+    }
+    internal static bool TryClearMatching(string path,string user){
+        try{ClearMatching(path,user);return true;}
+        catch{return false;}
     }
     internal static void ClearMatching(string path,string user){
         if(string.IsNullOrEmpty(user)||!File.Exists(path))return;
@@ -136,6 +150,7 @@ internal static class Store {
 }
 internal sealed class Adapter {
     public string Name,IP,DNS,Gateway;
+    internal string Binding {get{return Name+"|"+IP+"|"+Gateway+"|"+DNS;}}
     public override string ToString(){return Name+" · "+IP;}
     internal static List<Adapter> List() {
         var result=new List<Adapter>();
@@ -160,14 +175,39 @@ internal sealed class Snapshot {
     public string State="idle",Message="尚未连接",Network="";
     public string[] Logs=new string[0];
 }
+// Driven by the core's advertised interval, never by wall clock or UI polling.
+internal sealed class ProgressDeadline {
+    readonly Func<long> now;
+    long deadline;
+    bool probing;
+    internal ProgressDeadline(Func<long> clock){now=clock;Progress(120);}
+    internal void Progress(int seconds){
+        deadline=now()+seconds+120;
+        probing=false;
+    }
+    internal void Observe(string type,string text){
+        int seconds;
+        if(type=="schedule"&&int.TryParse(text,out seconds)&&seconds>=1&&seconds<=3600)Progress(seconds);
+        else if(type=="online"||type=="heartbeat")Progress(3600); // older cores may omit schedule
+        else if(type=="checking")Progress(15);
+        else if(type=="external")Progress(10);
+    }
+    internal string Poll(){
+        if(now()<deadline)return null;
+        if(probing)return "restart";
+        probing=true;deadline=now()+90;return "check";
+    }
+}
 internal sealed class AuthEngine : IDisposable {
     readonly Journal history; volatile bool check; int failures; string bound="";
     readonly object gate=new object();readonly List<string> logs=new List<string>();
     readonly bool machine;readonly string corePath;
     volatile bool quit,desired,restart;Process process;StreamWriter input;Thread worker;Settings sessionSettings,activeSettings;readonly IntPtr job;
     string state="idle",message="尚未连接",network="";
+    readonly Func<long> clock;
     readonly Func<Adapter,string> readWan;
-    internal AuthEngine(bool serviceMode,string testDirectory=null,Func<Adapter,string> readWan=null) {
+    internal AuthEngine(bool serviceMode,string testDirectory=null,Func<Adapter,string> readWan=null,Func<long> clock=null) {
+        this.clock=clock??(()=>Stopwatch.GetTimestamp()/Stopwatch.Frequency);
         this.readWan=readWan??Router.Read;
         machine=serviceMode;history=new Journal(machine,testDirectory);
         job=ChildJob.Create();
@@ -178,9 +218,10 @@ internal sealed class AuthEngine : IDisposable {
     internal void Connect(Settings settings=null){
         lock(gate){
             bool wasDesired=desired;
-            bool changed=settings!=null&&(activeSettings==null||settings.User!=activeSettings.User||settings.Password!=activeSettings.Password||settings.Network!=activeSettings.Network||settings.Portal!=activeSettings.Portal||settings.AutoPortalIP!=activeSettings.AutoPortalIP||settings.Smart!=activeSettings.Smart);
+            var prior=sessionSettings??activeSettings;
+            bool changed=settings!=null&&(prior==null||settings.User!=prior.User||settings.Password!=prior.Password||settings.Network!=prior.Network||settings.Portal!=prior.Portal||settings.AutoPortalIP!=prior.AutoPortalIP||settings.Smart!=prior.Smart);
             if(settings!=null)sessionSettings=settings.Copy();
-            if(process==null||changed||!wasDesired)revision++;
+            if(changed||!wasDesired)revision++;
             desired=true;failures=0;check=true;
             if(process!=null&&(!wasDesired||changed))restart=true;
             Monitor.PulseAll(gate);
@@ -206,7 +247,7 @@ internal sealed class AuthEngine : IDisposable {
                 if(string.IsNullOrEmpty(s.User)||string.IsNullOrEmpty(s.Password)){desired=false;Set("idle","请先保存账号和密码");continue;}
             }
             if(adapter==null){Set("waiting","等待校园网网卡就绪…");Pause(2);continue;}
-            bound=adapter.Name+"|"+adapter.IP;bool loginRejected=false;
+            bound=adapter.Binding;bool loginRejected=false;
             Process p=null;
             try {
                 Set("connecting","正在连接校园网…");lock(gate)network=adapter.Name;
@@ -214,9 +255,11 @@ internal sealed class AuthEngine : IDisposable {
                 string wan=autoRoute?readWan(adapter):"";
                 var monitor=new WanMonitor();var refresh=Stopwatch.StartNew();
                 if(autoRoute)Set("connecting",wan!=""?"已识别路由器，正在连接…":"正在确认连接方式…");
+                var progress=new ProgressDeadline(clock);
                 p=new Process {StartInfo=new ProcessStartInfo(corePath) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8}};
                 p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(e.Data==null)return;try{lock(gate){if(!desired||quit||restart||process!=p||attempt!=revision)return;
                     var item=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(e.Data);string type=item["type"],text=item["message"];
+                    progress.Observe(type,text);
                     if(type=="online"||type=="heartbeat"){
                         failures=0;if(type=="heartbeat")history.Beat=DateTime.UtcNow.Ticks;
                         if(type=="online")history.Remember(s);
@@ -233,15 +276,22 @@ internal sealed class AuthEngine : IDisposable {
                 lock(gate){
                     if(!desired||quit||attempt!=revision)continue;
                     p.Start();ChildJob.Assign(job,p.Handle);
-                    process=p;activeSettings=s;input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false),1024,true){AutoFlush=true};
+                    process=p;activeSettings=s;input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false),1024,false){AutoFlush=true};
                     input.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string,object>{{"action","start"},{"user",s.User},{"password",s.Password},{"interface",adapter.Name},{"dns",adapter.DNS},{"portal",Router.Entry(s,wan)},{"autoPortalIP",s.AutoPortalIP||s.Smart},{"direct",!s.AutoPortalIP}}));}
                 p.BeginOutputReadLine();p.BeginErrorReadLine();
                 int polls=0;
                 while(!p.WaitForExit(500)){
+                    lock(gate){
+                        if(desired&&!quit&&!restart&&!loginRejected&&attempt==revision){
+                            var action=progress.Poll();
+                            if(action=="check"){check=true;Set("checking","认证模块响应超时，正在复查");}
+                            if(action=="restart"){restart=true;Set("waiting","复查超时，正在重启认证模块");}
+                        }
+                    }
                     if(desired&&!quit&&!restart&&(check||++polls>=10)){
                         bool force=check;check=false;polls=0;
                         var current=Adapter.Pick(s);
-                        if(current==null||current.Name+"|"+current.IP!=bound) restart=true;
+                        if(current==null||current.Binding!=bound) restart=true;
                         else if(force)lock(gate){if(desired)input.WriteLine("{\"action\":\"check\"}");}
                     }
                     if(autoRoute&&!quit&&desired&&!restart&&refresh.Elapsed.TotalSeconds>=60){
@@ -255,11 +305,19 @@ internal sealed class AuthEngine : IDisposable {
                     if(quit||!desired||restart){SignalStop();if(!p.WaitForExit(25000))p.Kill();break;}}
                 p.WaitForExit();
             }catch{lock(gate)if(desired&&!quit)Set("error","连接暂不可用，正在等待网络恢复");}
-            finally {lock(gate){try{if(p!=null&&!p.HasExited)p.Kill();}catch{}process=null;input=null;activeSettings=null;}if(p!=null)p.Dispose();}
+            finally {
+                StreamWriter writer;
+                lock(gate){
+                    writer=input;process=null;input=null;activeSettings=null;
+                }
+                try{if(p!=null&&!p.HasExited)p.Kill();}catch{}
+                try{if(writer!=null)writer.Dispose();}catch(IOException){}
+                if(p!=null)p.Dispose();
+            }
             int delay=0;
             lock(gate){
                 if(attempt!=revision)continue;
-                if(loginRejected&&desired&&!restart){desired=false;Set("rejected","登录被拒绝，请检查账号、出口地址和旧会话");}
+                if(loginRejected&&desired){desired=false;Set("rejected","登录被拒绝，请检查账号、出口地址和旧会话");}
                 if(desired&&!quit){
                     delay=restart?1:RetryDelay(failures); failures=Math.Min(4,failures+1);
                     Set("waiting",(state=="error"?message:"连接中断")+" · "+delay+" 秒后重试");
@@ -268,7 +326,7 @@ internal sealed class AuthEngine : IDisposable {
             if(delay>0){
                 for(int i=0;i<delay&&!quit&&desired&&!check;i++){
                     Pause(1);
-                    if(i%3==2)try{var fresh=Adapter.Pick(s);if(fresh==null||fresh.Name+"|"+fresh.IP!=bound)break;}catch{}
+                    if(i%3==2)try{var fresh=Adapter.Pick(s);if(fresh==null||fresh.Binding!=bound)break;}catch{}
                 }
             }
         }

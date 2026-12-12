@@ -18,6 +18,12 @@ public static class Mock {
          return;
       }
       Console.WriteLine("{\"type\":\"online\",\"message\":\"online\"}");
+      if(mode=="silent"){
+          while(true){
+              var line=Console.ReadLine();
+              if(line==null||line.Contains("stop"))return;
+          }
+      }
       Console.ReadLine();
       if(mode=="check"){Console.WriteLine("{\"type\":\"heartbeat\",\"message\":\"ok\"}");Console.ReadLine();}Thread.Sleep(150);
       Console.WriteLine("{\"type\":\"heartbeat\",\"message\":\"late heartbeat\"}");

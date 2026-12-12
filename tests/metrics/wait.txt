@@ -1,0 +1,20 @@
+base
+goos: windows
+goarch: amd64
+pkg: esurfing
+cpu: 12th Gen Intel(R) Core(TM) i5-12450H
+BenchmarkWait-12    	       1	2008066700 ns/op	    5328 B/op	      68 allocs/op
+BenchmarkWait-12    	       1	2008687900 ns/op	    5056 B/op	      61 allocs/op
+BenchmarkWait-12    	       1	2012331900 ns/op	    5152 B/op	      62 allocs/op
+PASS
+ok  	esurfing	6.048s
+current
+goos: windows
+goarch: amd64
+pkg: esurfing
+cpu: 12th Gen Intel(R) Core(TM) i5-12450H
+BenchmarkWait-12    	       1	2000783000 ns/op	     552 B/op	       8 allocs/op
+BenchmarkWait-12    	       1	2000729400 ns/op	     248 B/op	       3 allocs/op
+BenchmarkWait-12    	       1	2000671300 ns/op	     440 B/op	       5 allocs/op
+PASS
+ok  	esurfing	6.024s

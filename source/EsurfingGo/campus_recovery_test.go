@@ -77,3 +77,43 @@ func TestConfirmedHeartbeatFailureLeavesSessionForNormalLogout(t *testing.T) {
 		t.Fatalf("expected one confirmation and one logout; got %d, %d", heartbeats.Load(), termRequests.Load())
 	}
 }
+
+func TestLongPauseInterruptible(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		states := NewStates()
+		states.SetLogged(true)
+		done, cancel := make(chan struct{}), make(chan struct{})
+		c := &Client{states: states, stop: cancel, wake: make(chan struct{}, 1), nextHeartbeat: time.Now().Add(time.Hour)}
+		go func() { c.pause(time.Hour); close(done) }()
+		if stop {
+			close(cancel)
+		} else {
+			c.wake <- struct{}{}
+		}
+		select {
+		case <-done:
+			if c.nextHeartbeat.IsZero() == stop {
+				t.Fatal("wrong wake behavior")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("cannot interrupt timer")
+		}
+	}
+}
+
+func TestExtendedHeartbeatSchedule(t *testing.T) {
+	c := Client{keepRetry: "180"}
+	now := time.Unix(0, 0)
+	for i := 0; i < 43200; i++ {
+		if i%79 == 0 {
+			if c.recordHeartbeat(now, errors.New("temporary")) {
+				t.Fatal("isolated timeout restarted")
+			}
+			now = c.nextHeartbeat
+		}
+		if c.recordHeartbeat(now, nil) || c.nextHeartbeat.Sub(now) != 180*time.Second {
+			t.Fatal("schedule drift")
+		}
+		now = c.nextHeartbeat
+	}
+}

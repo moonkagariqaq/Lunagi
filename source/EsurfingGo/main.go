@@ -218,6 +218,7 @@ func main() {
 			return ""
 		}
 	}}, states, NewSession(), transport)
+	client.stop = stop
 	go func() {
 		for scanner.Scan() {
 			var cmd PipeCommand

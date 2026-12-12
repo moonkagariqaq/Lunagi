@@ -50,7 +50,67 @@ internal sealed partial class MainWindow {
                 }
                 return 0;
             }
+            long now=0;
+            var deadline=new ProgressDeadline(()=>now);
+            for(int i=0;i<100000;i++){
+                deadline.Observe("schedule","3600");
+                now+=3600;
+                Assert(deadline.Poll()==null,"premature restart");
+                deadline.Observe("heartbeat","");
+            }
+            deadline.Observe("checking","");
+            now+=135;Assert(deadline.Poll()=="check","late confirmation");
+            now+=89;Assert(deadline.Poll()==null,"early escalation");
+            deadline.Observe("heartbeat","");now++;
+            Assert(deadline.Poll()==null,"heartbeat should cancel escalation");
+            var nic=new Adapter{Name="wifi",IP="1",DNS="2",Gateway="3"};
+            string key=nic.Binding;nic.DNS="4";Assert(key!=nic.Binding,"DNS rollover");
+            key=nic.Binding;nic.Gateway="5";Assert(key!=nic.Binding,"gateway rollover");
+            Console.WriteLine("PASS 100000 simulated intervals, recovery and adapter changes");
+            Environment.SetEnvironmentVariable("CL_SIM","silent");
+            using(var e=new AuthEngine(false,folder,null,()=>Interlocked.Read(ref now))){
+                e.Start();e.Connect(new Settings{User="mock",Password="mock"});
+                Wait(()=>e.Read().State=="online");
+                int cycles=args.Contains("soak")?30:1;
+                int requested;
+                if(cycles>1&&int.TryParse(Environment.GetEnvironmentVariable("MOONLIGHT_CYCLES"),out requested)&&requested>0)
+                    cycles=requested;
+                var runtime=Stopwatch.StartNew();
+                for(int i=1;i<=cycles;i++){
+                    Interlocked.Add(ref now,4000);
+                    Wait(()=>e.Read().State=="checking");
+                    Interlocked.Add(ref now,91);
+                    Wait(()=>e.Read().State=="online"&&e.Read().Recoveries==i);
+                    Assert(e.Read().Drops==i,"recovery counter mismatch");
+                    // Test-only checkpoints distinguish retained handles from deferred finalization.
+                    if(cycles>1&&Environment.GetEnvironmentVariable("MOONLIGHT_NATURAL")!="1"&&(i==1||i%5==0)){GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();}
+                    if(cycles>1)using(var current=Process.GetCurrentProcess())
+                        Console.WriteLine("SOAK,{0},{1},{2},{3},{4}",i,runtime.ElapsedMilliseconds,current.HandleCount,current.PrivateMemorySize64,current.Threads.Count);
+                }
+                e.Disconnect();Wait(()=>!e.Read().Running);
+                Assert(!e.Read().Desired,"manual disconnect");
+            }
+            Console.WriteLine("PASS live but silent mock process restarted");
+            int probes=0;
+            using(var entered=new ManualResetEvent(false))
+            using(var release=new ManualResetEvent(false))
+            using(var e=new AuthEngine(false,folder,adapter=>{
+                Interlocked.Increment(ref probes);
+                entered.Set();release.WaitOne(5000);return "";
+            })){
+                var cfg=new Settings{Smart=true,User="mock",Password="mock"};
+                e.Start();e.Connect(cfg);
+                Assert(entered.WaitOne(5000),"slow probe");
+                for(int i=0;i<100;i++)e.Connect(cfg);
+                release.Set();Wait(()=>e.Read().State=="online");
+                Assert(probes==1,"duplicate probes");
+                e.Disconnect();
+            }
+            Console.WriteLine("PASS coalesced matching requests during probe");
+            folder=Directory.CreateDirectory(Path.Combine(folder,"next")).FullName;
             string local=Path.Combine(folder,"settings.dat");
+            File.WriteAllText(local,"damaged");
+            Assert(!Store.TryClearMatching(local,"mock")&&File.ReadAllText(local)=="damaged","corrupt old settings");
             Store.WriteFile(local,new Settings{User="mock",Password="mock",Network="keep"});
             Store.ClearMatching(local,"other");
             Assert(Store.ReadFile(local).Password=="mock","unrelated account changed");

@@ -20,6 +20,7 @@ func xmlEscape(s string) string {
 // Client manages the authentication lifecycle.
 type Client struct {
 	wake              chan struct{}
+	stop              <-chan struct{}
 	options           Options
 	states            *States
 	session           *Session
@@ -102,9 +103,10 @@ func (c *Client) Run() {
 					report("checking", "校园网暂未响应，15 秒后再次确认。")
 				} else {
 					report("heartbeat", "心跳成功，连接保持中。")
+					report("schedule", strconv.Itoa(configuredHeartbeatSeconds(c.keepRetry)))
 				}
 			}
-			c.pause(time.Second)
+			c.pause(time.Until(c.nextHeartbeat))
 			continue
 		}
 
@@ -114,9 +116,10 @@ func (c *Client) Run() {
 
 		switch status.Status {
 		case network.StatusSuccess:
-			if !c.states.IsLogged() && c.statusChanged {
+			if !c.states.IsLogged() {
 				report("external", "当前网络已联网，但尚未由本客户端认证。")
 			}
+			report("schedule", "10")
 			c.pause(10 * time.Second)
 
 		case network.StatusRequireAuthorization:
@@ -156,16 +159,18 @@ func (c *Client) Run() {
 }
 
 func (c *Client) pause(d time.Duration) {
-	deadline := time.Now().Add(d)
-	for c.states.IsRunning() && time.Now().Before(deadline) {
-		select {
-		case <-c.wake:
-			if c.states.IsLogged() {
-				c.nextHeartbeat = time.Time{}
-			}
-			return
-		case <-time.After(100 * time.Millisecond):
+	if d <= 0 || !c.states.IsRunning() {
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-c.stop:
+	case <-c.wake:
+		if c.states.IsLogged() {
+			c.nextHeartbeat = time.Time{}
 		}
+	case <-timer.C:
 	}
 }
 
@@ -221,6 +226,7 @@ func (c *Client) authorization() {
 	c.recordHeartbeat(time.Now(), nil)
 	c.states.SetLogged(true)
 	report("online", "认证成功，正在维持校园网连接。")
+	report("schedule", strconv.Itoa(configuredHeartbeatSeconds(c.keepRetry)))
 	if seconds, err := strconv.Atoi(c.keepRetry); err == nil {
 		report("status", fmt.Sprintf("服务器要求每 %d 秒发送心跳。", seconds))
 	}
