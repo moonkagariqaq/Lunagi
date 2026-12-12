@@ -22,6 +22,60 @@ internal sealed partial class MainWindow {
                 Console.WriteLine("WAN="+addr);
             }
             string folder=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"LinkTests-"+Guid.NewGuid())).FullName;
+            if(args.Contains("latency")){
+                Environment.SetEnvironmentVariable("CL_SIM","late");
+                for(int i=0;i<5;i++){
+                    using(var engine=new AuthEngine(false,Path.Combine(folder,i.ToString()))){
+                        engine.Start();Thread.Sleep(80);
+                        var timer=Stopwatch.StartNew();
+                        engine.Connect(new Settings{User="mock",Password="mock"});
+                        while(engine.Read().State!="online"){
+                            Assert(timer.ElapsedMilliseconds<5000,"mock latency timeout");
+                            Thread.Sleep(2);
+                        }
+                        Console.WriteLine("Mock connect ms: "+timer.ElapsedMilliseconds);
+                    }
+                }
+                return 0;
+            }
+            if(args.Contains("bench")){
+                using(var engine=new AuthEngine(false,folder)){
+                    var cfg=new Settings{User="mock",Password="mock"};
+                    for(int i=0;i<100;i++)engine.Connect(cfg);
+                    for(int round=0;round<5;round++){
+                        var t=Stopwatch.StartNew();
+                        for(int i=0;i<10000;i++)engine.Connect(cfg);
+                        t.Stop();Console.WriteLine("10000 queued Connect calls (no worker): "+t.Elapsed.TotalMilliseconds+" ms");
+                    }
+                }
+                return 0;
+            }
+            string local=Path.Combine(folder,"settings.dat");
+            Store.WriteFile(local,new Settings{User="mock",Password="mock",Network="keep"});
+            Store.ClearMatching(local,"other");
+            Assert(Store.ReadFile(local).Password=="mock","unrelated account changed");
+            Store.ClearMatching(local,"mock");
+            var cleared=Store.ReadFile(local);
+            Assert(cleared.User==""&&cleared.Password==""&&!cleared.Remember&&!cleared.Automatic&&cleared.Network=="keep","local forget");
+            Console.WriteLine("PASS matching credential cleanup and unrelated account preservation");
+            Environment.SetEnvironmentVariable("CL_SIM","switch");
+            using(var entered=new ManualResetEvent(false))
+            using(var release=new ManualResetEvent(false))
+            using(var engine=new AuthEngine(false,folder,adapter=>{entered.Set();release.WaitOne(5000);return "";})){
+                engine.Start();
+                engine.Connect(new Settings{Smart=true,User="obsolete",Password="mock"});
+                Assert(entered.WaitOne(5000),"probe did not start");
+                engine.Disconnect();
+                var latest=new Settings{User="latest",Password="mock"};
+                for(int i=0;i<100;i++)engine.Connect(latest);
+                latest.User="obsolete";
+                release.Set();
+                Wait(()=>engine.Read().State=="online");
+                engine.Disconnect();
+                Wait(()=>!engine.Read().Running);
+                Assert(engine.Read().State=="idle","late response");
+            }
+            Console.WriteLine("PASS account switch during blocked probe and rapid connect");
             foreach(string mode in new[]{"timeout","external","late","reject","check"}){
                 Environment.SetEnvironmentVariable("CL_SIM",mode);
                 using(var e=new AuthEngine(false,folder)){

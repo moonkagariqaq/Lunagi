@@ -91,12 +91,17 @@ internal sealed class Settings {
     public string User="",Password="",Network="",Portal="http://121.8.177.212:7001/index.cgi",OwnerSid="";
     public bool Smart=false,AutoPortalIP=false;
     public bool Remember=true,Automatic=true;
+    // Fields are strings or value types. Keep session copies independent of UI edits.
+    internal Settings Copy(){return (Settings)MemberwiseClone();}
 }
 internal static class Store {
     static string LocalFile {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CampusLink","settings.dat");}}
     internal static string MachineFile {get{return Path.Combine(App.Data,"settings.dat");}}
     internal static Settings Read(bool machineOnly=false) {
         string path=machineOnly||File.Exists(MachineFile)?MachineFile:LocalFile;
+        return ReadFile(path);
+    }
+    internal static Settings ReadFile(string path){
         if(!File.Exists(path))return new Settings{Smart=true,Automatic=false,Remember=false};
         byte[] bytes=File.ReadAllBytes(path);
         var scope=path==MachineFile?DataProtectionScope.LocalMachine:DataProtectionScope.CurrentUser;
@@ -105,12 +110,28 @@ internal static class Store {
     }
     internal static void Save(Settings settings,bool machine=false) {
         string path=machine||File.Exists(MachineFile)?MachineFile:LocalFile;
+        WriteFile(path,settings);
+    }
+    internal static void Forget(Settings cleared,string user){
+        if(File.Exists(MachineFile))ClearMatching(LocalFile,user);
+        Save(cleared);
+    }
+    internal static void ClearMatching(string path,string user){
+        if(string.IsNullOrEmpty(user)||!File.Exists(path))return;
+        var old=ReadFile(path);
+        if(old.User!=user)return;
+        old.Remember=false;
+        WriteFile(path,old);
+    }
+    internal static void WriteFile(string path,Settings settings){
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         var copy=new Settings {User=settings.Remember?settings.User:"",Password=settings.Remember?settings.Password:"",Remember=settings.Remember,Automatic=settings.Automatic&&settings.Remember,Network=settings.Network,Smart=settings.Smart,AutoPortalIP=settings.AutoPortalIP,Portal=settings.Portal,OwnerSid=settings.OwnerSid};
         byte[] encrypted=ProtectedData.Protect(Encoding.UTF8.GetBytes(App.Json.Serialize(copy)),null,path==MachineFile?DataProtectionScope.LocalMachine:DataProtectionScope.CurrentUser);
         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        File.WriteAllBytes(temp,encrypted);
-        if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+        try{
+            File.WriteAllBytes(temp,encrypted);
+            if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
     }
 }
 internal sealed class Adapter {
@@ -145,35 +166,56 @@ internal sealed class AuthEngine : IDisposable {
     readonly bool machine;readonly string corePath;
     volatile bool quit,desired,restart;Process process;StreamWriter input;Thread worker;Settings sessionSettings,activeSettings;readonly IntPtr job;
     string state="idle",message="尚未连接",network="";
-    internal AuthEngine(bool serviceMode,string testDirectory=null) {
+    readonly Func<Adapter,string> readWan;
+    internal AuthEngine(bool serviceMode,string testDirectory=null,Func<Adapter,string> readWan=null) {
+        this.readWan=readWan??Router.Read;
         machine=serviceMode;history=new Journal(machine,testDirectory);
         job=ChildJob.Create();
         corePath=serviceMode?Path.Combine(App.Bin,"campus-core.exe"):App.ExtractCore(Path.Combine(Path.GetTempPath(),"CampusLink-v2",Assembly.GetExecutingAssembly().ManifestModule.ModuleVersionId.ToString()));
     }
     internal void Start() {desired=machine&&Store.Read(true).Automatic;worker=new Thread(Loop){IsBackground=true};worker.Start();}
-    internal void Connect(Settings settings=null){lock(gate){bool wasDesired=desired;bool changed=settings!=null&&(activeSettings==null||settings.User!=activeSettings.User||settings.Password!=activeSettings.Password||settings.Network!=activeSettings.Network||settings.Portal!=activeSettings.Portal||settings.AutoPortalIP!=activeSettings.AutoPortalIP||settings.Smart!=activeSettings.Smart);if(settings!=null)sessionSettings=new JavaScriptSerializer().Deserialize<Settings>(new JavaScriptSerializer().Serialize(settings));desired=true;failures=0;check=true;if(process!=null&&(!wasDesired||changed))restart=true;}}
-    internal void Check(){lock(gate){if(desired)check=true;}}
-    internal void Disconnect(){lock(gate){desired=false;check=false;SignalStop();Set("idle","已断开");}}
+    int revision;
+    internal void Connect(Settings settings=null){
+        lock(gate){
+            bool wasDesired=desired;
+            bool changed=settings!=null&&(activeSettings==null||settings.User!=activeSettings.User||settings.Password!=activeSettings.Password||settings.Network!=activeSettings.Network||settings.Portal!=activeSettings.Portal||settings.AutoPortalIP!=activeSettings.AutoPortalIP||settings.Smart!=activeSettings.Smart);
+            if(settings!=null)sessionSettings=settings.Copy();
+            if(process==null||changed||!wasDesired)revision++;
+            desired=true;failures=0;check=true;
+            if(process!=null&&(!wasDesired||changed))restart=true;
+            Monitor.PulseAll(gate);
+        }
+    }
+    internal void Check(){lock(gate){if(desired){check=true;Monitor.PulseAll(gate);}}}
+    internal void Disconnect(){lock(gate){revision++;desired=false;check=false;Monitor.PulseAll(gate);SignalStop();Set("idle","已断开");}}
     internal Snapshot Read(){lock(gate)return new Snapshot {Version="2.1.1",Since=history.Since,Heartbeat=history.Beat,Drops=history.Today(false),Recoveries=history.Today(true),Running=process!=null,Desired=desired,Installed=machine,State=state,Message=message,Network=network,Logs=logs.ToArray()};}
     void Set(string kind,string text){lock(gate){if(!desired&&kind!="idle"&&kind!="rejected")return;history.Event(kind);state=kind;message=text;if(logs.Count==0||!logs[logs.Count-1].EndsWith(text)){logs.Add(DateTime.Now.ToString("HH:mm:ss")+"  "+text);if(logs.Count>120)logs.RemoveAt(0);}}}
     void SignalStop(){lock(gate){try{if(input!=null)input.WriteLine("{\"action\":\"stop\"}");}catch{}}}
     void Loop() {
         while(!quit) {
-            if(!desired){Thread.Sleep(500);continue;}check=false;
-            Settings s;Adapter adapter;
-            try{lock(gate)s=sessionSettings;s=s??Store.Read(machine);adapter=Adapter.Pick(s);}catch{Set("error","读取本机配置失败");Pause(10);continue;}
-            if(s.User.Length==0||s.Password.Length==0){desired=false;Set("idle","请先保存账号和密码");continue;}
+            Settings s;Adapter adapter;int attempt;
+            lock(gate){
+                while(!desired&&!quit)Monitor.Wait(gate);
+                if(quit)return;
+                attempt=revision;s=sessionSettings;restart=false;check=false;
+            }
+            try{s=s??Store.Read(machine);adapter=Adapter.Pick(s);}
+            catch{lock(gate){if(attempt!=revision)continue;Set("error","读取本机配置失败");}Pause(10);continue;}
+            lock(gate){
+                if(attempt!=revision||quit)continue;
+                if(string.IsNullOrEmpty(s.User)||string.IsNullOrEmpty(s.Password)){desired=false;Set("idle","请先保存账号和密码");continue;}
+            }
             if(adapter==null){Set("waiting","等待校园网网卡就绪…");Pause(2);continue;}
-            restart=false;check=false;bound=adapter.Name+"|"+adapter.IP;bool loginRejected=false;
+            bound=adapter.Name+"|"+adapter.IP;bool loginRejected=false;
             Process p=null;
             try {
                 Set("connecting","正在连接校园网…");lock(gate)network=adapter.Name;
                 bool autoRoute=Router.Enabled(s);
-                string wan=autoRoute?Router.Read(adapter):"";
+                string wan=autoRoute?readWan(adapter):"";
                 var monitor=new WanMonitor();var refresh=Stopwatch.StartNew();
                 if(autoRoute)Set("connecting",wan!=""?"已识别路由器，正在连接…":"正在确认连接方式…");
                 p=new Process {StartInfo=new ProcessStartInfo(corePath) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8}};
-                p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(e.Data==null)return;try{lock(gate){if(!desired||quit||restart)return;
+                p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(e.Data==null)return;try{lock(gate){if(!desired||quit||restart||process!=p||attempt!=revision)return;
                     var item=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(e.Data);string type=item["type"],text=item["message"];
                     if(type=="online"||type=="heartbeat"){
                         failures=0;if(type=="heartbeat")history.Beat=DateTime.UtcNow.Ticks;
@@ -185,11 +227,11 @@ internal sealed class AuthEngine : IDisposable {
                     else if(type=="checking")Set("checking",text);
                     else if(type=="reconnecting")Set("waiting",text);
                     else if(type=="error"){Set("error",text);}
-                    else if(type=="status"&&Read().State!="online")Set("connecting",text);
+                    else if(type=="status"&&state!="online")Set("connecting",text);
                 }}catch{}};
-                p.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){lock(gate){if(e.Data!=null&&desired&&!quit&&!restart)Set("error","认证模块异常，稍后重试");}};
+                p.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){lock(gate){if(process==p&&attempt==revision&&e.Data!=null&&desired&&!quit&&!restart)Set("error","认证模块异常，稍后重试");}};
                 lock(gate){
-                    if(!desired||quit)continue;
+                    if(!desired||quit||attempt!=revision)continue;
                     p.Start();ChildJob.Assign(job,p.Handle);
                     process=p;activeSettings=s;input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false),1024,true){AutoFlush=true};
                     input.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string,object>{{"action","start"},{"user",s.User},{"password",s.Password},{"interface",adapter.Name},{"dns",adapter.DNS},{"portal",Router.Entry(s,wan)},{"autoPortalIP",s.AutoPortalIP||s.Smart},{"direct",!s.AutoPortalIP}}));}
@@ -203,19 +245,20 @@ internal sealed class AuthEngine : IDisposable {
                         else if(force)lock(gate){if(desired)input.WriteLine("{\"action\":\"check\"}");}
                     }
                     if(autoRoute&&!quit&&desired&&!restart&&refresh.Elapsed.TotalSeconds>=60){
-                        string fresh=Router.Read(adapter);
+                        string fresh=readWan(adapter);
                         if(fresh!=""&&fresh!=wan){
                             monitor.Changed(wan,fresh);Thread.Sleep(1000);
-                            if(desired&&!quit&&monitor.Changed(wan,Router.Read(adapter)))restart=true;
+                            if(desired&&!quit&&monitor.Changed(wan,readWan(adapter)))restart=true;
                         }
                         refresh.Restart();
                     }
                     if(quit||!desired||restart){SignalStop();if(!p.WaitForExit(25000))p.Kill();break;}}
                 p.WaitForExit();
             }catch{lock(gate)if(desired&&!quit)Set("error","连接暂不可用，正在等待网络恢复");}
-            finally {lock(gate){try{if(p!=null&&!p.HasExited)p.Kill();}catch{}process=null;input=null;}if(p!=null)p.Dispose();}
+            finally {lock(gate){try{if(p!=null&&!p.HasExited)p.Kill();}catch{}process=null;input=null;activeSettings=null;}if(p!=null)p.Dispose();}
             int delay=0;
             lock(gate){
+                if(attempt!=revision)continue;
                 if(loginRejected&&desired&&!restart){desired=false;Set("rejected","登录被拒绝，请检查账号、出口地址和旧会话");}
                 if(desired&&!quit){
                     delay=restart?1:RetryDelay(failures); failures=Math.Min(4,failures+1);
@@ -231,8 +274,8 @@ internal sealed class AuthEngine : IDisposable {
         }
     }
     internal static int RetryDelay(int index){return new[]{5,15,30,60,300}[Math.Min(4,index)];}
-    void Pause(int seconds){for(int i=0;i<seconds*10&&!quit&&desired&&!check;i++)Thread.Sleep(100);}
-    public void Dispose(){quit=true;desired=false;SignalStop();if(worker!=null&&!worker.Join(30000)){lock(gate){try{if(process!=null)process.Kill();}catch{}}}ChildJob.Close(job);}
+    void Pause(int seconds){lock(gate){if(!quit&&desired&&!check)Monitor.Wait(gate,seconds*1000);}}
+    public void Dispose(){lock(gate){quit=true;desired=false;sessionSettings=null;Monitor.PulseAll(gate);SignalStop();}if(worker!=null&&!worker.Join(30000)){lock(gate){try{if(process!=null)process.Kill();}catch{}}}ChildJob.Close(job);}
 }
 
 internal sealed class CampusService : ServiceBase {

@@ -60,14 +60,10 @@ internal sealed partial class MainWindow:Window {
     void LoadPhoto(string name){
         var next=ReadPhoto(name);
         var cropped=new CroppedBitmap(next,new Int32Rect(Math.Max(0,(next.PixelWidth-(int)(next.PixelHeight*.626))/2),0,Math.Min(next.PixelWidth,Math.Max(1,(int)(next.PixelHeight*.626))),next.PixelHeight));
-        var scaled=new TransformedBitmap(cropped,new ScaleTransform(128.0/cropped.PixelWidth,128.0/cropped.PixelHeight));
+        var scaled=new TransformedBitmap(cropped,new ScaleTransform((double)SampleSize/cropped.PixelWidth,(double)SampleSize/cropped.PixelHeight));
         var pixels=new FormatConvertedBitmap(scaled,PixelFormats.Bgra32,null,0);
-        var bytes=new byte[128*128*4];pixels.CopyPixels(bytes,512,0);
-        using(var bmp=new D.Bitmap(128,128)){
-            var buf=bmp.LockBits(new D.Rectangle(0,0,128,128),D.Imaging.ImageLockMode.WriteOnly,D.Imaging.PixelFormat.Format32bppArgb);
-            System.Runtime.InteropServices.Marshal.Copy(bytes,0,buf.Scan0,bytes.Length);bmp.UnlockBits(buf);
-            var c=Accent(bmp);sample=Color.FromRgb(c.R,c.G,c.B);
-        }
+        var bytes=new byte[SampleSize*SampleSize*4];pixels.CopyPixels(bytes,SampleSize*4,0);
+        var c=Accent(bytes);sample=Color.FromRgb(c.R,c.G,c.B);
         photo=name;image=next;Backdrop();
     }
     bool Moon {get{return photo=="lake.jpg"&&!follow&&custom=="#6653DC"&&dark;}}
@@ -278,8 +274,9 @@ internal sealed partial class MainWindow:Window {
             DockPanel.SetDock(eye,Dock.Right);g.Children.Add(eye);
             var text=T("",14,ink);text.Visibility=Visibility.Collapsed;text.TextWrapping=TextWrapping.NoWrap;text.TextTrimming=TextTrimming.CharacterEllipsis;
             Action conceal=()=>{text.Text="";text.Visibility=Visibility.Collapsed;pw.Visibility=Visibility.Visible;};
-            eye.PreviewMouseLeftButtonDown+=(o,e)=>{eye.CaptureMouse();text.Text=pw.Password;pw.Visibility=Visibility.Collapsed;text.Visibility=Visibility.Visible;e.Handled=true;};
+            eye.PreviewMouseLeftButtonDown+=(o,e)=>{if(!eye.CaptureMouse())return;text.Text=pw.Password;pw.Visibility=Visibility.Collapsed;text.Visibility=Visibility.Visible;e.Handled=true;};
             eye.PreviewMouseLeftButtonUp+=(o,e)=>{eye.ReleaseMouseCapture();conceal();e.Handled=true;};
+            eye.IsVisibleChanged+=delegate{if(!eye.IsVisible)conceal();};
             eye.LostMouseCapture+=delegate{conceal();};eye.MouseLeave+=delegate{conceal();};
             g.Children.Add(text);
         }
@@ -316,7 +313,7 @@ internal sealed partial class MainWindow:Window {
         fields.Children.Add(new Border{Height=4,Width=42,CornerRadius=new CornerRadius(2),Background=soft});
         var header=new DockPanel{Margin=Gap(12)};var close=B(Glyph("\uE711",ink,14),CloseDrawer,soft,32,16);close.Width=32;DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);header.Children.Add(T("账号管理",20,ink,true));fields.Children.Add(header);
         if(confirmForget){
-            fields.Children.Add(T("清除保存的账号和密码，同时关闭开机自动连接。当前连接不会中断。",14,ink));
+            fields.Children.Add(T("清除当前配置和个人目录中该账号的凭据，关闭开机自动连接。当前连接不会中断。",14,ink));
             var yes=B(T("确认忘记账号",15,Brushes.White,true,true),()=>Commit(true),Paint("#AB365D"));yes.Margin=Gap(18);fields.Children.Add(yes);
             fields.Children.Add(B(T("取消",14,ink,false,true),()=>{confirmForget=false;DrawAccount();}));return;
         }
@@ -332,7 +329,9 @@ internal sealed partial class MainWindow:Window {
         if(!forget&&(editUser.Text.Trim()==""||editPass.Password=="")){Notify("请输入账号和密码");return;}
         var s=Clone(cfg);s.User=forget?"":editUser.Text.Trim();s.Password=forget?"":editPass.Password;
         s.Remember=!forget&&editRemember;s.Automatic&=s.Remember;s.OwnerSid=System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
-        Store.Save(s);cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;
+        try{if(forget)Store.Forget(s,cfg.User);else Store.Save(s);}
+        catch{Notify(forget?"未能完整清除，请检查配置文件权限":"账号保存失败");return;}
+        cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;
         CloseDrawer();Go(page);Notify(forget?"已忘记账号":"已保存，下次连接生效");
     }
     readonly Grid guide=new Grid{IsHitTestVisible=false};
@@ -420,13 +419,14 @@ internal sealed partial class MainWindow:Window {
         DockPanel.SetDock(settings,Dock.Right);line.Children.Add(settings);line.Children.Add(T("Lunagi",18,ink,true));p.Children.Add(line);
         var st=T(snap.State=="online"?"已连接":snap.Message,15,highlight,true);st.Margin=Gap(12);p.Children.Add(st);
         var info=T(Mask(cfg.User),13,muted);info.Margin=Gap(6);p.Children.Add(info);
+        bool connect=!snap.Desired;
         var pair=new Uniform{Margin=Gap(14)};pair.Children.Add(B(T("打开主页",14,ink,true,true),()=>{show();Go("连接");},soft));
-        pair.Children.Add(B(T(snap.Desired?"断开":"连接",14,Brushes.White,true,true),()=>{quick.IsOpen=false;if(!snap.Desired&&cfg.Password==""){Open();Go("连接");}else Command(!snap.Desired);},accent));p.Children.Add(pair);
+        pair.Children.Add(B(T(connect?"连接":"断开",14,Brushes.White,true,true),()=>{quick.IsOpen=false;if(connect==snap.Desired)return;if(connect&&cfg.Password==""){Open();Go("连接");}else Command(connect);},accent));p.Children.Add(pair);
         p.Children.Add(B(T("退出界面",13,muted,false,true),()=>{quick.IsOpen=false;quit=true;Close();}));
         quick.Child=new Border{Padding=new Thickness(16,14,16,4),CornerRadius=new CornerRadius(18),Background=dark?Paint("#142033"):Brushes.White,BorderBrush=soft,BorderThickness=new Thickness(1),Child=p};
         quick.IsOpen=true;
     }
-    static Settings Clone(Settings s){return App.Json.Deserialize<Settings>(App.Json.Serialize(s));}
+    static Settings Clone(Settings s){return s.Copy();}
 
     int mode;
     string adapter,wan,entry;
@@ -685,11 +685,13 @@ internal sealed partial class MainWindow:Window {
             if(next.State=="rejected"){pass.Clear();user.Text=cfg.User;}
         }
         bool restored=next.State=="online"&&snap.State!="online"&&snap.Desired;
+        bool desiredChanged=snap.Desired!=next.Desired;
+        if(changed)quick.IsOpen=false;
         snap=next;
         if(changed&&page=="连接"&&!editing.IsVisible)Go("连接",true);RefreshTime();
         if(restored||beat)Ripple();if(restored)Notify("已连接校园网");
         if(tray==null)return;
-        if(lastState!=snap.State){
+        if(lastState!=snap.State||desiredChanged){
             lastState=snap.State;
             tray.Text="Lunagi · "+(snap.State=="online"?"在线":snap.Desired?"连接中":"未连接");
             using(var bmp=new D.Bitmap(32,32))using(var g=D.Graphics.FromImage(bmp)){

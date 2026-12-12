@@ -4,8 +4,9 @@ using System.Threading;
 public static class Mock {
    public static void Main() {
       Console.OutputEncoding = new UTF8Encoding(false);
-      if (Console.ReadLine() == null) return;
+      string request=Console.ReadLine();if(request==null)return;
       string mode = Environment.GetEnvironmentVariable("CL_SIM");
+      if(mode=="switch"&&!request.Contains("latest"))mode="reject";
       if(mode=="reject"){Console.WriteLine("{\"type\":\"rejected\",\"message\":\"denied\"}");return;}if(mode=="timeout"){
          Console.WriteLine("{\"type\":\"error\",\"message\":\"登录失败；请检查网络或协议兼容性。\"}");
          return;
