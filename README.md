@@ -12,7 +12,7 @@
 
 ## 快速开始
 
-1. 在 [发行页](https://github.com/moonkagariqaq/CampusLink/releases) 找到 **v3.1.0** 后下载 Windows x64 压缩包。若只有 v2.0.1，请按下方说明从源码构建新版。
+1. 在 [发行页](https://github.com/moonkagariqaq/Lunagi/releases) 找到 **v3.1.0** 后下载 Windows x64 压缩包。
 2. 解压运行 Lunagi.exe，输入自己的校园账号和密码，点连接。程序未签名，请核对来源与 SHA256SUMS.txt。
 3. 通常保留智能自动即可。需要指定网卡、电脑直连或路由器时，打开设置中的网络连接。
 
