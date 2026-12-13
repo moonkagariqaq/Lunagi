@@ -5,6 +5,12 @@ using System.Threading;
 using System.Threading.Tasks;
 class Endurance {
     static string root;
+    static int starts,request;
+    internal static void Trace(string action,int id){
+        if(action=="start")Interlocked.Increment(ref starts);
+        lock(sync)File.AppendAllText(Path.Combine(root,"trace.csv"),t.ElapsedMilliseconds+","+scenario+","+request+","+action+","+id+"\n");
+    }
+    static int Logins(){return File.ReadAllLines(Path.Combine(root,"mock.csv")).Length;}
     static volatile string scenario="startup",gateway="1";
     static volatile bool done;
     static int errors,cycles;
@@ -59,6 +65,8 @@ class Endurance {
     static void Case(string name){
         scenario=name;gateway="1";Stop();
         File.Delete(Path.Combine(root,"once"));
+        int before=starts,auth=Logins(),expected=1;
+        request++;Trace("intent",request);
         long start=t.ElapsedMilliseconds;
         Log("begin,0");
         engine.Connect(Config(name));
@@ -67,25 +75,33 @@ class Endurance {
             Thread.Sleep(6000);
             if(engine.Read().Desired||engine.Read().Running)throw new Exception("reject retry");
         }else{
-            Online();
-            if(name=="silent-once"){
+            if(name=="crash-once")expected=2;
+            if(name=="twice-once")expected=3;
+            Wait(s=>s.Running&&s.State=="online",28);
+            int initial=engine.Read().Recoveries;
+            if(name=="delay"){Thread.Sleep(24000);Online();}
+            else if(name=="jitter"){for(int j=0;j<5;j++){gateway="off";Thread.Sleep(100);gateway="1";Thread.Sleep(100);}Thread.Sleep(5000);Online();}
+            else if(name=="silent-once"||name=="frozen-once"){
+                expected=2;
                 Wait(s=>s.State=="checking",340);Log("checking,"+(t.ElapsedMilliseconds-start));
-                Wait(s=>s.State=="online"&&s.Recoveries>0,135);
+                Wait(s=>s.State=="online"&&s.Recoveries==initial+1,135);
             }else if(name=="resume"){
                 long old=engine.Read().Heartbeat;start=t.ElapsedMilliseconds;engine.Check();
                 Wait(s=>s.Heartbeat>old,10);
             }else if(name=="switch"){
-                int count=engine.Read().Recoveries;start=t.ElapsedMilliseconds;gateway="2";
-                Wait(s=>s.State=="online"&&s.Recoveries>count,18);
+                expected=2;int count=engine.Read().Recoveries;start=t.ElapsedMilliseconds;gateway="2";
+                Wait(s=>s.State=="online"&&s.Recoveries==count+1,18);
             }else if(name=="offline"){
-                gateway="off";Wait(s=>!s.Running&&s.State=="waiting",14);
-                start=t.ElapsedMilliseconds;gateway="1";Online();
+                expected=2;gateway="off";Wait(s=>!s.Running&&s.State=="waiting",14);
+                start=t.ElapsedMilliseconds;gateway="1";Online();Wait(s=>s.Recoveries==initial+1,2);
             }else if(name=="concurrent"){
                 Parallel.For(0,100,i=>{if(i%3==0)engine.Check();else engine.Connect(Config(name));});
                 Stop();Thread.Sleep(1500);
                 if(engine.Read().Running||engine.Read().Desired)throw new Exception("late restart");
             }
         }
+        Trace("expected",expected);
+        if(starts-before!=expected||Logins()-auth!=expected)throw new Exception("count");
         Log("pass,"+(t.ElapsedMilliseconds-start));cycles++;
     }
     static int Main(string[] args){
@@ -105,14 +121,17 @@ class Endurance {
                 engine.Start();engine.Connect(Config("healthy"));Online();Log("ready,1");
                 var sampler=new Thread(Sample){IsBackground=true};sampler.Start();
                 long target=long.Parse(args[1])*60000;
+                string[] cases=args.Length>2?args[2].Split(','):new[]{"resume","switch","crash-once","offline","concurrent","reject-once","silent-once","frozen-once","delay","twice-once","jitter"};
                 do{
-                    foreach(string name in new[]{"resume","switch","crash-once","offline","concurrent","reject-once","silent-once"}){
+                    foreach(string name in cases){
                         try{Case(name);}catch(Exception e){Interlocked.Increment(ref errors);Log("failure,"+e.GetType().Name);}
                         if(Interlocked.Read(ref active)>=target)break;
                     }
-                    Stop();gateway="1";scenario="steady";engine.Connect(Config("healthy"));Online();
+                    if(args.Length>2)break;
+                    Stop();gateway="1";scenario="steady";request++;int prior=starts;int auth=Logins();engine.Connect(Config("healthy"));Online();
                     long until=Math.Min(target,Interlocked.Read(ref active)+600000);
                     while(Interlocked.Read(ref active)<until)Thread.Sleep(1000);
+                    if(starts!=prior+1||Logins()!=auth+1||engine.Read().State!="online"){errors++;Log("failure,steady");}
                 }while(Interlocked.Read(ref active)<target);
                 done=true;sampler.Join();Stop();
             }
