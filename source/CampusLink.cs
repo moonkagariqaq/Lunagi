@@ -173,16 +173,30 @@ internal sealed class Adapter {
 internal sealed class Snapshot {
     public bool Running,Desired,Installed; public long Since,Heartbeat; public int Drops,Recoveries; public string Version="";
     public string State="idle",Message="尚未连接",Network="";
+    public long Requests,CoreStarts,Restarts,DiscardedStarts,LoginAttempts;
     public string[] Logs=new string[0];
 }
 // Driven by the core's advertised interval, never by wall clock or UI polling.
 internal sealed class ProgressDeadline {
     readonly Func<long> now;
-    long deadline;
+    long deadline,lastPoll,lease,sequence;
+    bool confirming;
+    // Only a sequenced session-loop wait arms the short deadline.
+    internal bool ObserveLoop(string kind,string text){
+        long id;
+        if(!long.TryParse(text,out id)||id<=sequence)return false;
+        sequence=id;
+        lease=kind=="idle"?now()+16:0;
+        confirming=false;
+        return true;
+    }
     bool probing;
-    internal ProgressDeadline(Func<long> clock){now=clock;Progress(120);}
+    readonly int grace,confirm;
+    internal ProgressDeadline(Func<long> clock,int grace=120,int confirm=90){
+        now=clock;this.grace=grace;this.confirm=confirm;Progress(120);
+    }
     internal void Progress(int seconds){
-        deadline=now()+seconds+120;
+        deadline=now()+seconds+grace;
         probing=false;
     }
     internal void Observe(string type,string text){
@@ -193,9 +207,19 @@ internal sealed class ProgressDeadline {
         else if(type=="external")Progress(10);
     }
     internal string Poll(){
-        if(now()<deadline)return null;
+        long current=now();
+        if(lease!=0){
+            // A suspended supervisor has no evidence the child could run.
+            if(current-lastPoll>8){lease=current+16;confirming=false;}
+            lastPoll=current;
+            if(current>=lease){
+                if(confirming)return "stalled";
+                confirming=true;lease=current+4;return "suspect";
+            }
+        }else lastPoll=current;
+        if(current<deadline)return null;
         if(probing)return "restart";
-        probing=true;deadline=now()+90;return "check";
+        probing=true;deadline=now()+confirm;return "check";
     }
 }
 internal sealed class AuthEngine : IDisposable {
@@ -215,13 +239,16 @@ internal sealed class AuthEngine : IDisposable {
     }
     internal void Start() {desired=machine&&Store.Read(true).Automatic;worker=new Thread(Loop){IsBackground=true};worker.Start();}
     int revision;
+    long requests,starts,restarts,discarded,loginAttempts;
+    bool launched;
     internal void Connect(Settings settings=null){
         lock(gate){
+            requests++;
             bool wasDesired=desired;
             var prior=sessionSettings??activeSettings;
             bool changed=settings!=null&&(prior==null||settings.User!=prior.User||settings.Password!=prior.Password||settings.Network!=prior.Network||settings.Portal!=prior.Portal||settings.AutoPortalIP!=prior.AutoPortalIP||settings.Smart!=prior.Smart);
             if(settings!=null)sessionSettings=settings.Copy();
-            if(changed||!wasDesired)revision++;
+            if(changed||!wasDesired){revision++;launched=false;}
             desired=true;failures=0;check=true;
             if(process!=null&&(!wasDesired||changed))restart=true;
             Monitor.PulseAll(gate);
@@ -229,7 +256,7 @@ internal sealed class AuthEngine : IDisposable {
     }
     internal void Check(){lock(gate){if(desired){check=true;Monitor.PulseAll(gate);}}}
     internal void Disconnect(){lock(gate){revision++;desired=false;check=false;Monitor.PulseAll(gate);SignalStop();Set("idle","已断开");}}
-    internal Snapshot Read(){lock(gate)return new Snapshot {Version="2.1.1",Since=history.Since,Heartbeat=history.Beat,Drops=history.Today(false),Recoveries=history.Today(true),Running=process!=null,Desired=desired,Installed=machine,State=state,Message=message,Network=network,Logs=logs.ToArray()};}
+    internal Snapshot Read(){lock(gate)return new Snapshot {Requests=requests,CoreStarts=starts,Restarts=restarts,DiscardedStarts=discarded,LoginAttempts=loginAttempts,Version="2.1.1",Since=history.Since,Heartbeat=history.Beat,Drops=history.Today(false),Recoveries=history.Today(true),Running=process!=null,Desired=desired,Installed=machine,State=state,Message=message,Network=network,Logs=logs.ToArray()};}
     void Set(string kind,string text){lock(gate){if(!desired&&kind!="idle"&&kind!="rejected")return;history.Event(kind);state=kind;message=text;if(logs.Count==0||!logs[logs.Count-1].EndsWith(text)){logs.Add(DateTime.Now.ToString("HH:mm:ss")+"  "+text);if(logs.Count>120)logs.RemoveAt(0);}}}
     void SignalStop(){lock(gate){try{if(input!=null)input.WriteLine("{\"action\":\"stop\"}");}catch{}}}
     void Loop() {
@@ -243,7 +270,7 @@ internal sealed class AuthEngine : IDisposable {
             try{s=s??Store.Read(machine);adapter=Adapter.Pick(s);}
             catch{lock(gate){if(attempt!=revision)continue;Set("error","读取本机配置失败");}Pause(10);continue;}
             lock(gate){
-                if(attempt!=revision||quit)continue;
+                if(attempt!=revision||quit){discarded++;continue;}
                 if(string.IsNullOrEmpty(s.User)||string.IsNullOrEmpty(s.Password)){desired=false;Set("idle","请先保存账号和密码");continue;}
             }
             if(adapter==null){Set("waiting","等待校园网网卡就绪…");Pause(2);continue;}
@@ -256,9 +283,18 @@ internal sealed class AuthEngine : IDisposable {
                 var monitor=new WanMonitor();var refresh=Stopwatch.StartNew();
                 if(autoRoute)Set("connecting",wan!=""?"已识别路由器，正在连接…":"正在确认连接方式…");
                 var progress=new ProgressDeadline(clock);
+                bool stalled=false,localWarning=false;
                 p=new Process {StartInfo=new ProcessStartInfo(corePath) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8}};
                 p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(e.Data==null)return;try{lock(gate){if(!desired||quit||restart||process!=p||attempt!=revision)return;
                     var item=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(e.Data);string type=item["type"],text=item["message"];
+                    if(type=="login_attempt"){loginAttempts++;return;}
+                    if(type=="idle"||type=="busy"){
+                        if(progress.ObserveLoop(type,text)&&localWarning){
+                            localWarning=false;
+                            if(state=="checking")Set("online","已连接校园网");
+                        }
+                        return;
+                    }
                     progress.Observe(type,text);
                     if(type=="online"||type=="heartbeat"){
                         failures=0;if(type=="heartbeat")history.Beat=DateTime.UtcNow.Ticks;
@@ -274,8 +310,9 @@ internal sealed class AuthEngine : IDisposable {
                 }}catch{}};
                 p.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){lock(gate){if(process==p&&attempt==revision&&e.Data!=null&&desired&&!quit&&!restart)Set("error","认证模块异常，稍后重试");}};
                 lock(gate){
-                    if(!desired||quit||attempt!=revision)continue;
+                    if(!desired||quit||attempt!=revision){discarded++;continue;}
                     p.Start();ChildJob.Assign(job,p.Handle);
+                    starts++;if(launched)restarts++;launched=true;
                     process=p;activeSettings=s;input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false),1024,false){AutoFlush=true};
                     input.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string,object>{{"action","start"},{"user",s.User},{"password",s.Password},{"interface",adapter.Name},{"dns",adapter.DNS},{"portal",Router.Entry(s,wan)},{"autoPortalIP",s.AutoPortalIP||s.Smart},{"direct",!s.AutoPortalIP}}));}
                 p.BeginOutputReadLine();p.BeginErrorReadLine();
@@ -284,6 +321,12 @@ internal sealed class AuthEngine : IDisposable {
                     lock(gate){
                         if(desired&&!quit&&!restart&&!loginRejected&&attempt==revision){
                             var action=progress.Poll();
+                            if(action=="suspect"&&state=="online"){
+                                localWarning=true;Set("checking","正在确认本地认证模块响应");
+                            }
+                            if(action=="stalled"){
+                                stalled=true;restart=true;Set("waiting","本地认证模块停止响应，正在恢复");
+                            }
                             if(action=="check"){check=true;Set("checking","认证模块响应超时，正在复查");}
                             if(action=="restart"){restart=true;Set("waiting","复查超时，正在重启认证模块");}
                         }
@@ -302,7 +345,7 @@ internal sealed class AuthEngine : IDisposable {
                         }
                         refresh.Restart();
                     }
-                    if(quit||!desired||restart){SignalStop();if(!p.WaitForExit(25000))p.Kill();break;}}
+                    if(quit||!desired||restart){SignalStop();if(!p.WaitForExit(stalled?4000:25000))p.Kill();break;}}
                 p.WaitForExit();
             }catch{lock(gate)if(desired&&!quit)Set("error","连接暂不可用，正在等待网络恢复");}
             finally {

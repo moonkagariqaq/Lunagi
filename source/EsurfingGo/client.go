@@ -19,6 +19,7 @@ func xmlEscape(s string) string {
 
 // Client manages the authentication lifecycle.
 type Client struct {
+	progressID        uint64
 	wake              chan struct{}
 	stop              <-chan struct{}
 	options           Options
@@ -158,19 +159,40 @@ func (c *Client) Run() {
 	}
 }
 
+// Only the session loop emits progress. Never infer HTTP health from a timer.
+func (c *Client) progress(kind string) {
+	c.progressID++
+	report(kind, strconv.FormatUint(c.progressID, 10))
+}
+
 func (c *Client) pause(d time.Duration) {
 	if d <= 0 || !c.states.IsRunning() {
 		return
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
-	select {
-	case <-c.stop:
-	case <-c.wake:
-		if c.states.IsLogged() {
-			c.nextHeartbeat = time.Time{}
+	var pulse <-chan time.Time
+	if c.states.IsLogged() {
+		tick := time.NewTicker(6 * time.Second)
+		defer tick.Stop()
+		pulse = tick.C
+		c.progress("idle")
+		defer c.progress("busy")
+	}
+	for {
+		select {
+		case <-c.stop:
+			return
+		case <-c.wake:
+			if c.states.IsLogged() {
+				c.nextHeartbeat = time.Time{}
+			}
+			return
+		case <-timer.C:
+			return
+		case <-pulse:
+			c.progress("idle")
 		}
-	case <-timer.C:
 	}
 }
 
@@ -362,6 +384,7 @@ func (c *Client) login(code string) error {
 		return fmt.Errorf("encrypt login payload: %w", err)
 	}
 
+	report("login_attempt", "1")
 	data, err := network.Post(c.httpClient, c.states.GetAuthURL(), encrypted, c.states, nil)
 	if err != nil {
 		return err

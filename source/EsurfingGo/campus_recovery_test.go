@@ -117,3 +117,14 @@ func TestExtendedHeartbeatSchedule(t *testing.T) {
 		now = c.nextHeartbeat
 	}
 }
+
+func TestLoopProgressDoesNotAdvanceServerDeadline(t *testing.T) {
+	s := NewStates()
+	s.SetLogged(true)
+	end := time.Now().Add(180 * time.Second)
+	c := Client{states: s, nextHeartbeat: end}
+	c.pause(6300 * time.Millisecond)
+	if c.progressID != 3 || !c.nextHeartbeat.Equal(end) {
+		t.Fatal("expected idle, idle, busy without network wake")
+	}
+}

@@ -12,6 +12,7 @@ class Mock {
         string path=Environment.GetEnvironmentVariable("MOON_RUN");
         File.WriteAllText(Path.Combine(path,"child.pid"),Process.GetCurrentProcess().Id.ToString());
         File.AppendAllText(Path.Combine(path,"mock.csv"),Process.GetCurrentProcess().Id+",login"+Environment.NewLine);
+        Emit("login_attempt","1");
         bool first=false;
         if(request.Contains("once")){
             string marker=Path.Combine(path,"once");
