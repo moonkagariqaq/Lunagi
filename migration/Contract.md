@@ -1,10 +1,10 @@
 # Prototype I 宿主迁移准备
 
-基线 afb4273，宿主取自第五阶段 4c9f0b1。独立分支 migration-prep。正式服务、UI、路由监视及恢复策略均未改动。MigrationAdapter.exe 是候选子进程，禁止将模拟结果用于认定真实认证已兼容。
+认证原型在独立分支 moonlight-prototype-i，验证用参考宿主取自第五阶段 4c9f0b1。正式服务、UI、路由监视及恢复策略均未改动。MigrationAdapter.exe 是候选子进程，禁止将模拟结果用于认定真实认证已兼容。
 
 ## 管道契约
 
-UTF-8 每行一个 JSON 对象。首行 action=start，字段 user、password、interface、dns、portal、autoPortalIP、direct。后续 action=check 触发复查，action=stop 或 EOF 请求结束。凭据仅通过标准输入交付。输出 type、message、time（HH:mm:ss）。事件如下。
+UTF-8 每行一个 JSON 对象。首行 action=start，字段 user、password、interface、dns、portal、autoPortalIP、direct、可选 trustedOrigins（字符串数组）。后续 action=check 触发复查，action=stop 或 EOF 请求结束。凭据仅通过标准输入交付。输出 type、message、time（HH:mm:ss）。事件如下。
 
 - status、external、online、checking、heartbeat、reconnecting 表示会话进度。external 保留进程等待复查。
 - login_attempt 在登录 POST 前发出，rejected 表示明确拒绝，error 表示其他失败。
@@ -21,7 +21,17 @@ Results.txt 从注入模拟故障开始计时，signal_ms 为首次状态响应�
 
 在源码根目录用 Windows PowerShell 执行 ./migration/Build.ps1。运行 ./migration/Test.ps1 -Phase5Repo <含上述提交的本地仓库路径>。脚本在临时目录提取宿主源码，隔离配置和网卡选择，使用真实 AuthEngine 非服务模式及共享 HostLoop 的模拟核心。未安装服务，未验证真实网络、真实网卡事件或服务控制管理器。
 
-真实路径另需可信配置 TrustedOrigins。第五阶段启动消息未提供此扩展，不能直接替换。不得依据门户响应自动信任目标。服务器身份依据和实际算法兼容性仍分别待证。
+原始第五阶段宿主未传 trustedOrigins。独立研发分支的 `trusted-origins-host.patch` 只替换参考宿主的启动消息发送行，改为调用 `HostStart.cs`。`Test.ps1` 在临时副本应用补丁并编译该文件，不修改产品仓库或安装服务。
+
+参考宿主可从其**进程环境**读取运营人员独立核实后显式配置的 `LUNAGI_TRUSTED_ORIGINS`。格式为分号分隔的 HTTPS 源（协议、主机、非默认端口；不填端点路径、查询，不加空格）。入口和认证源不同时都需列出。仅作为隔离示例，在同一个 PowerShell 窗口启动参考宿主前可设置：
+
+```powershell
+$env:LUNAGI_TRUSTED_ORIGINS = 'https://portal.invalid;https://auth.invalid:7443'
+```
+
+例中的域名不可用于真实认证。交互式进程继承当前终端设置；已启动的 Windows 服务不继承该终端变量，本轮不配置或启动服务。不设置或设为空时没有可信源；不从门户、路由线索或控制指令补全。原有来源/同源检查和 TLS 证书验证保持不变，HTTP 7001 仍拒绝。此项仅补齐宿主配置传递，不能代替运营商提供可验证的入口。
+
+运行 `./migration/TestHostStart.ps1` 可离线验证实际启动帧写入端与适配器读入端，覆盖有效显式配置、缺配置、未授权入口、明文入口及换行注入。
 
 ## 网络适配
 

@@ -7,6 +7,11 @@ git -C $Phase5Repo archive --output=$archive 4c9f0b1c1ffcd030ab23cc4793093c4125e
 if($LASTEXITCODE){throw 'missing phase5 baseline'}
 tar -xf $archive -C $run
 if($LASTEXITCODE){throw 'extract'}
+$overlay=Join-Path $PSScriptRoot 'trusted-origins-host.patch'
+git -C $run apply --check $overlay
+if($LASTEXITCODE){throw 'host overlay does not match reference'}
+git -C $run apply $overlay
+if($LASTEXITCODE){throw 'host overlay apply failed'}
 $root=$run
 $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $mockExe="$run\mock.exe"
@@ -18,7 +23,7 @@ if($code.Contains('Adapter.Pick(s)') -or $code.Contains('Store.Read(machine)')){
 Set-Content $copy $code -Encoding UTF8
 & $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll "/out:$mockExe" "$PSScriptRoot\HostLoop.cs" "$PSScriptRoot\Mock.cs"
 if($LASTEXITCODE){throw 'mock compile'}
-    & $csc /nologo /target:exe /codepage:65001 "/win32icon:$root\source\Lunagi.ico" "/resource:$root\source\Mark.png,Mark.png" "/lib:$env:windir\Microsoft.NET\Framework64\v4.0.30319\WPF" /reference:WindowsBase.dll /reference:PresentationCore.dll /reference:PresentationFramework.dll /reference:System.Xaml.dll /reference:System.Web.dll /main:Migration /optimize+ "/out:$harnessExe" "/resource:$mockExe,campus-core" "/resource:$root\source\lake.jpg,lake.jpg" "/resource:$root\source\forest.jpg,forest.jpg" "/resource:$root\source\beach.jpg,beach.jpg" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.ServiceProcess.dll /reference:System.Security.dll $copy (Join-Path $root 'source\V2.cs') (Join-Path $root 'source\Router.cs') (Join-Path $root 'source\Mobile.cs') (Join-Path $root 'source\Palette.cs') (Join-Path $PSScriptRoot 'Harness.cs')
+    & $csc /nologo /target:exe /codepage:65001 "/win32icon:$root\source\Lunagi.ico" "/resource:$root\source\Mark.png,Mark.png" "/lib:$env:windir\Microsoft.NET\Framework64\v4.0.30319\WPF" /reference:WindowsBase.dll /reference:PresentationCore.dll /reference:PresentationFramework.dll /reference:System.Xaml.dll /reference:System.Web.dll /main:Migration /optimize+ "/out:$harnessExe" "/resource:$mockExe,campus-core" "/resource:$root\source\lake.jpg,lake.jpg" "/resource:$root\source\forest.jpg,forest.jpg" "/resource:$root\source\beach.jpg,beach.jpg" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.ServiceProcess.dll /reference:System.Security.dll $copy (Join-Path $root 'source\V2.cs') (Join-Path $root 'source\Router.cs') (Join-Path $root 'source\Mobile.cs') (Join-Path $root 'source\Palette.cs') (Join-Path $PSScriptRoot 'Harness.cs') (Join-Path $PSScriptRoot 'HostStart.cs')
 if($LASTEXITCODE){throw 'host compile'}
 Write-Host $run
 foreach($mode in $Cases){

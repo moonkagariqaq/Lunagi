@@ -1,0 +1,10 @@
+diff --git a/source/CampusLink.cs b/source/CampusLink.cs
+--- a/source/CampusLink.cs
++++ b/source/CampusLink.cs
+@@ -315,5 +315,5 @@
+                     starts++;if(launched)restarts++;launched=true;
+                     process=p;activeSettings=s;input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false),1024,false){AutoFlush=true};
+-                    input.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string,object>{{"action","start"},{"user",s.User},{"password",s.Password},{"interface",adapter.Name},{"dns",adapter.DNS},{"portal",Router.Entry(s,wan)},{"autoPortalIP",s.AutoPortalIP||s.Smart},{"direct",!s.AutoPortalIP}}));}
++                    HostStart.Write(input,s.User,s.Password,adapter.Name,adapter.DNS,Router.Entry(s,wan),s.AutoPortalIP||s.Smart,!s.AutoPortalIP);}
+                 p.BeginOutputReadLine();p.BeginErrorReadLine();
+                 int polls=0;
