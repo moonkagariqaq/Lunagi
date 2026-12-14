@@ -1,0 +1,89 @@
+"""Offline only. Python TLS endpoint, OpenSSL wire codec and synthetic account."""
+import json, re, ssl, subprocess as sp, tempfile, threading, hashlib, os
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from xml.etree import ElementTree as ET
+os.chdir(Path(__file__).resolve().parents[1])
+assert Path("Moonlight-I.exe").exists()
+profile=Path("Profile.cs").read_text()
+keys=[bytes(map(int,x.split(","))) for x in re.findall(r"new byte\[\] \{([^}]+)",profile)]
+first,second,iv=keys
+algo=b"CAFBCBAD-B6E7-4CAB-8A67-14D39F00CE1E"
+def layer(data,key,dec):
+    if dec:
+        assert data[:16]==iv
+        data=data[16:]
+    b=sp.check_output(["openssl","enc","-aes-128-cbc","-nopad","-nosalt","-K",key.hex(),"-iv",iv.hex(),"-d" if dec else "-e"],input=data)
+    return b if dec else iv+b
+
+def seal(message):
+    b=("<response>"+message+"</response>").encode()
+    b+=bytes(-len(b)%16)
+    return layer(layer(b,first,False),second,False).hex().upper().encode()
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_POST(self):
+        try:
+            n=len(paths)
+            paths.append(self.path)
+            data=self.rfile.read(int(self.headers['Content-Length']))
+            assert self.headers['CDC-Checksum']==hashlib.md5(data).hexdigest()
+            assert self.path==['/ticket','/ticket','/login','/keep','/logout'][n]
+            assert self.headers['Algo-ID']==(algo.decode() if n else '00000000-0000-0000-0000-000000000000')
+            if scenario=='redirect':
+                self.send_response(307);self.send_header('Location','/other');self.end_headers();return
+            if n==0:
+                assert data==self.headers['Algo-ID'].encode()
+                body=b'ZSM'+bytes([4])+b'demo'+bytes([36])+(algo if scenario!='unknown' else b'00000000-0000-0000-0000-000000000001')
+            else:
+                assert b'fiction' not in data
+                raw=layer(layer(bytes.fromhex(data.decode()),second,True),first,True).rstrip(bytes(1))
+                x=ET.fromstring(raw)
+                assert x.tag=='request' and x.findtext('client-id')==self.headers['Client-ID']
+                if n==2:
+                    assert x.findtext('userid')==cfg['User'] and x.findtext('passwd')==cfg['Password']
+                    assert x.find('mac') is None
+                else:
+                    assert x.find('passwd') is None and x.find('userid') is None
+                if n>1:assert x.findtext('ticket')=='fake&one'
+                keep=origin+'/keep' if scenario!='foreign' else 'https://other.invalid/keep'
+                reply=['','<ticket>fake&amp;one</ticket>',f'<keep-url>{keep}</keep-url><term-url>{origin}/logout</term-url><keep-retry>60</keep-retry>','<interval>45</interval>',''][n]
+                if n==1 and scenario=='duplicate':reply+='<ticket>other</ticket>'
+                if n==3 and scenario=='badbeat':reply='<interval>0</interval>'
+                body=seal('<response-code>0</response-code>'+reply)
+            self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers()
+            self.wfile.write(body)
+        except Exception as error:
+            errors.append(type(error).__name__)
+            self.send_error(500)
+
+with tempfile.TemporaryDirectory() as tmp:
+    t=Path(tmp)
+    key,cert,der,runner=[str(t/v) for v in ['key.pem','cert.pem','cert.der','Test.exe']]
+    sp.check_call(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],stderr=sp.DEVNULL)
+    sp.check_call(['openssl','x509','-in',cert,'-outform','DER','-out',der])
+    csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    sp.check_call([str(csc),'/nologo','/optimize+','/platform:x64','/main:Loopback','/out:'+runner,'/r:System.Xml.Linq.dll','/r:System.Web.Extensions.dll','Profile.cs','Wire.cs','Session.cs','Program.cs',str(Path('tests/Loopback.cs'))])
+    srv=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert,key)
+    srv.socket=tls.wrap_socket(srv.socket,server_side=True)
+    threading.Thread(target=srv.serve_forever,daemon=True).start()
+    origin='https://127.0.0.1:'+str(srv.server_port)
+    for scenario,total,final in [('untrusted',0,'negotiate'),('http',0,'configuration'),('unknown',1,'unsupported_algorithm'),('redirect',1,'negotiate'),('duplicate',2,'ticket'),('foreign',3,'login'),('badbeat',4,'heartbeat'),('lifecycle',5,'confirmed')]:
+        paths=[]; errors=[]
+        cfg=dict(TrustedOrigins=[origin],TicketUrl=origin+'/ticket',LoginUrl=origin+'/login',User='demo<&',Password='fiction<&>pass',IP='192.0.2.3',Gateway='192.0.2.1',Mac='mock')
+        if scenario=='http':cfg['LoginUrl']=cfg['LoginUrl'].replace('https:', 'http:')
+        cmd=[str(Path('Moonlight-I.exe').resolve())] if scenario in ['untrusted','http'] else [runner,der]
+        result=sp.run(cmd,input=json.dumps(cfg)+'\n{"action":"check"}\n{"action":"stop"}\n',text=True,capture_output=True,timeout=25)
+        events=[json.loads(line) for line in result.stdout.splitlines()]
+        assert not errors and len(paths)==total and events and events[-1]['message']==final,(scenario,errors,paths,events)
+        assert 'fiction' not in result.stdout+result.stderr and 'fake' not in result.stdout+result.stderr
+        if scenario=='lifecycle':
+            assert [e['type'] for e in events]==['online','schedule','heartbeat','schedule','stopped']
+            assert events[1]['message']=='60' and events[3]['message']=='45' and result.returncode==0
+        else:assert result.returncode==1
+        print('PASS',scenario,'requests',len(paths))
+    srv.shutdown();srv.server_close()
+
