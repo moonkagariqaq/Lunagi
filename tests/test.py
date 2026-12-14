@@ -18,16 +18,32 @@ def layer(data,key,dec):
 
 def seal(message):
     b=("<response>"+message+"</response>").encode()
+    if algo==tea:return sp.check_output([str(Path('TeaOracle.exe').resolve()),'e'],input=b)
     b+=bytes(-len(b)%16)
     return layer(layer(b,first,False),second,False).hex().upper().encode()
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def do_GET(self):
-        assert self.path=='/index.cgi'
+        if scenario in ('route','routeForeign') and self.path=='/index.cgi':
+            self.send_response(302)
+            self.send_header('Location','/landing' if scenario=='route' else 'https://other.invalid/landing')
+            self.send_header('SchoolId','campus01')
+            self.send_header('CDC-Area','zone1')
+            self.end_headers()
+            return
+        if scenario=='route':
+            assert self.path=='/landing' and self.headers['CDC-SchoolId']=='campus01'
+            assert self.headers['CDC-Area']=='zone1'
+        else:assert self.path=='/index.cgi'
         dest='http://121.8.177.212:7001' if scenario=='downgrade' else origin
         page=portal(dest).encode()
-        self.send_response(200);self.send_header('Content-Length',str(len(page)));self.end_headers()
+        self.send_response(200)
+        if scenario=='route':
+            self.send_header('CDC-Domain','campus.example')
+            self.send_header('Area','old')
+            self.send_header('CDC-Area','zone2')
+        self.send_header('Content-Length',str(len(page)));self.end_headers()
         self.wfile.write(page)
     def do_POST(self):
         try:
@@ -36,18 +52,21 @@ class Handler(BaseHTTPRequestHandler):
             assert len(ids)==1
             global first,second,iv,algo
             n=len(paths)
-            if scenario in ('refresh','switch','badprefix','shortfield') and n>=2:n-=1
+            if scenario in ('refresh','switch','badprefix','shortfield','teaUpdate') and n>=2:n-=1
             if scenario=='loop' and n==2:n=1
             paths.append(self.path)
+            if scenario=='route':
+                assert [self.headers['CDC-'+k] for k in ('SchoolId','Area','Domain')]==['campus01','zone2','campus.example']
             data=self.rfile.read(int(self.headers['Content-Length']))
             assert self.headers['CDC-Checksum']==hashlib.md5(data).hexdigest()
             assert self.path==['/ticket','/ticket','/login','/keep','/logout'][n]
             assert self.headers['Algo-ID']==(algo.decode() if n else '00000000-0000-0000-0000-000000000000')
             if scenario=='redirect':
                 self.send_response(307);self.send_header('Location','/other');self.end_headers();return
-            update=n==1 and (scenario=='loop' or (scenario in ('refresh','switch','badprefix','shortfield') and len(paths)==2))
+            update=n==1 and (scenario=='loop' or (scenario in ('refresh','switch','badprefix','shortfield','teaUpdate') and len(paths)==2))
             if update or n==0:
                 if n==0:assert data==self.headers['Algo-ID'].encode()
+                if update and scenario=='teaUpdate':algo=tea
                 if update and scenario=='switch':
                     first,second,iv=keys[3:]
                     algo=windows
@@ -56,7 +75,8 @@ class Handler(BaseHTTPRequestHandler):
                 if update and scenario=='shortfield':body=body[:-1]
             else:
                 assert b'fiction' not in data
-                raw=layer(layer(bytes.fromhex(data.decode()),second,True),first,True).rstrip(bytes(1))
+                if algo==tea:raw=sp.check_output([str(Path('TeaOracle.exe').resolve()),'d'],input=data)
+                else:raw=layer(layer(bytes.fromhex(data.decode()),second,True),first,True).rstrip(bytes(1))
                 x=ET.fromstring(raw)
                 assert x.tag=='request' and x.findtext('client-id')==self.headers['Client-ID']
                 if n==2:
@@ -86,6 +106,7 @@ def portal(url):
     return ('<!--//config.campus.js.chinatelecom.com<config><ticket-url><![CDATA['+url+'/ticket]]></ticket-url>'
             '<auth-url><![CDATA['+url+'/login]]></auth-url></config>//config.campus.js.chinatelecom.com-->')
 legacy=algo
+tea=b'0A4E0BB5-A13D-4FB1-A5C5-D78F1D92CE64'
 windows=b'0E045477-EF58-46D8-BEE5-8D9D577C91F3'
 ids=set()
 with tempfile.TemporaryDirectory() as tmp:
@@ -107,19 +128,22 @@ with tempfile.TemporaryDirectory() as tmp:
     mode=sys.argv[1:]
     if mode==['--diff']:cases=[c for c in original if c[0] in ('switch','loop','login200','unknown')]+diff
     elif mode==['--baseline']:cases=diff
+    elif mode==['--tea']:cases=[('tea',5,'confirmed'),('teaUpdate',6,'confirmed')]
+    elif mode==['--route']:cases=[('route',5,'confirmed'),('routeForeign',0,'configuration')]
     elif not mode:cases=original+diff
     else:raise ValueError('unknown test mode')
     for scenario,total,final in cases:
         paths=[]; errors=[]
         algo=windows if scenario=='windows' else legacy
+        if scenario=='tea':algo=tea
         first,second,iv=keys[3:] if scenario=='windows' else keys[:3]
         cfg=dict(TrustedOrigins=[origin],TicketUrl=origin+'/ticket',LoginUrl=origin+'/login',User='demo<&',Password='fiction<&>pass',IP='192.0.2.3',Gateway='192.0.2.1',Mac='mock')
-        if scenario in ['downgrade','refresh']:
+        if scenario in ['downgrade','refresh','route','routeForeign']:
             del cfg['TicketUrl'],cfg['LoginUrl']
             cfg['PortalUrl']=origin+'/index.cgi'
         if scenario=='pinnedSelfSigned':cfg['CertificateSha256']={origin:hashlib.sha256(t.joinpath('cert.der').read_bytes()).hexdigest()}
         if scenario=='missingPin':cfg['CertificateSha256']={}
-        if scenario in ['trustedForeign','splitTrusted']:cfg['TrustedOrigins'].append('https://other.invalid')
+        if scenario in ['trustedForeign','splitTrusted','routeForeign']:cfg['TrustedOrigins'].append('https://other.invalid')
         if scenario=='splitTrusted':cfg['LoginUrl']='https://other.invalid/login'
         if scenario=='http':cfg['LoginUrl']=cfg['LoginUrl'].replace('https:', 'http:')
         cmd=[str(Path('Moonlight-I.exe').resolve())] if scenario in ['untrusted','http','pinnedSelfSigned','missingPin'] else [runner,der]
@@ -131,7 +155,7 @@ with tempfile.TemporaryDirectory() as tmp:
             continue
         assert not errors and len(paths)==total and events and events[-1]['message']==final,(scenario,errors,paths,events)
         assert 'fiction' not in result.stdout+result.stderr and 'fake' not in result.stdout+result.stderr
-        if scenario in ['lifecycle','refresh','windows','switch']:
+        if scenario in ['lifecycle','refresh','windows','switch','route','tea','teaUpdate']:
             assert [e['type'] for e in events]==['online','schedule','heartbeat','schedule','stopped']
             assert events[1]['message']=='60' and events[3]['message']=='45' and result.returncode==0
         elif scenario in ['closed','empty']:

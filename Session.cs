@@ -47,16 +47,59 @@ internal sealed class Session {
         trust=new TrustPolicy(input.TrustedOrigins);
         if(!String.IsNullOrEmpty(input.PortalUrl)) {
             if(input.LoginUrl!=null||input.TicketUrl!=null) throw new InvalidDataException();
-            var request=Request(input.PortalUrl);
-            string status;
-            byte[] page=Portal.Read(request,262144,out status,source!=null);
+            byte[] page=Discover(input.PortalUrl);
             if(page==null){External=true;return;}
-            if(!String.IsNullOrEmpty(status)&&status!="0") throw new InvalidDataException();
             var parsed=Portal.Parse(Encoding.UTF8.GetString(page));
             input.TicketUrl=parsed.Ticket;
             input.LoginUrl=parsed.Login;
         }
         authenticationOrigin=trust.BindAuthentication(input.TicketUrl,input.LoginUrl);
+    }
+
+    static string RoutingValue(WebHeaderCollection headers,string name,string previous) {
+        string value=headers["CDC-"+name];
+        if(String.IsNullOrEmpty(value))value=headers[name];
+        if(String.IsNullOrEmpty(value))return previous;
+        if(value.Length>256||value.Any(c=>c<33||c>126||c==','))throw new InvalidDataException();
+        return value;
+    }
+
+    void Route(HttpWebRequest req) {
+        if(!String.IsNullOrEmpty(config.SchoolId)) req.Headers["CDC-SchoolId"]=config.SchoolId;
+        if(!String.IsNullOrEmpty(config.Domain)) req.Headers["CDC-Domain"]=config.Domain;
+        if(!String.IsNullOrEmpty(config.Area)) req.Headers["CDC-Area"]=config.Area;
+    }
+
+    byte[] Discover(string address) {
+        var current=trust.Target(address);
+        var visited=new HashSet<string>();
+        // Routing metadata is only read from authenticated portal GETs.
+        for(int hop=0;hop<4;hop++){
+            if(!visited.Add(current.AbsoluteUri))throw new InvalidDataException();
+            var req=Request(current.AbsoluteUri);
+            if(hop>0)Route(req);
+            string status;
+            Uri next=null;
+            var page=Portal.Read(req,262144,out status,localAddress!=null,response=>{
+                int code=(int)response.StatusCode;
+                var h=response.Headers;
+                if(code==301||code==302||code==303||code==307||code==308){
+                    string location=h["Location"];
+                    if(String.IsNullOrWhiteSpace(location)||location.Length>4096)throw new InvalidDataException();
+                    next=trust.Target(new Uri(current,location).AbsoluteUri);
+                    if(!String.Equals(current.Authority,next.Authority,StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException();
+                }else if(code!=200)return false;
+                config.SchoolId=RoutingValue(h,"SchoolId",config.SchoolId);
+                config.Area=RoutingValue(h,"Area",config.Area);
+                config.Domain=RoutingValue(h,"Domain",config.Domain);
+                return next!=null;
+            });
+            if(!String.IsNullOrEmpty(status)&&status!="0")throw new InvalidDataException();
+            if(next==null)return page;
+            current=next;
+        }
+        throw new InvalidDataException();
     }
 
     HttpWebRequest Request(string address, bool session=false) {
@@ -98,9 +141,7 @@ internal sealed class Session {
         req.Accept="text/html,text/xml,application/xhtml+xml,application/x-javascript,*/*";
         req.Headers["Client-ID"]=id;
         req.Headers["Algo-ID"]=negotiate?Guid.Empty.ToString():profile.Id;
-        if(!String.IsNullOrEmpty(config.SchoolId)) req.Headers["CDC-SchoolId"]=config.SchoolId;
-        if(!String.IsNullOrEmpty(config.Domain)) req.Headers["CDC-Domain"]=config.Domain;
-        if(!String.IsNullOrEmpty(config.Area)) req.Headers["CDC-Area"]=config.Area;
+        Route(req);
         byte[] data=Encoding.ASCII.GetBytes(payload);
         // Compatibility checksum only.
         using(var hash=MD5.Create())

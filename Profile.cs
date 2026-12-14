@@ -23,9 +23,20 @@ internal sealed class Profile {
         new byte[] {41, 98, 71, 110, 38, 64, 65, 89, 45, 66, 116, 91, 121, 113, 77, 102},
         new byte[] {108, 41, 101, 66, 121, 39, 100, 121, 40, 121, 95, 33, 112, 47, 119, 74});
 
+    // Public Windows profile from ESurfingClient-CVersion 5a60652,
+    // CipherFactory.c:225 and KeyData.c:369 (Apache-2.0). Big-endian words.
+    internal readonly uint[] TeaWords;
+    Profile(string id,uint[] words) { Id=id; TeaWords=words; }
+    internal static readonly Profile TripleTea=new Profile(
+        "0A4E0BB5-A13D-4FB1-A5C5-D78F1D92CE64",new uint[]{
+            0x63597D57,0x63626975,0x2150734F,0x696F7A6D,
+            0x2D7B792E,0x49214428,0x71452B3F,0x643C4048,
+            0x55735627,0x232E5851,0x2E437123,0x49726E62});
+
     internal static Profile Lookup(Guid id) {
         if(id==new Guid(Legacy.Id)) return Legacy;
         if(id==new Guid(Windows.Id)) return Windows;
+        if(id==new Guid(TripleTea.Id)) return TripleTea;
         return null;
     }
 }
