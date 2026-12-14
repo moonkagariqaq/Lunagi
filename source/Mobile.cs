@@ -297,7 +297,7 @@ internal sealed partial class MainWindow:Window {
             if(user.Text.Trim()==""||pass.Password==""){Notify("请输入账号和密码");return;}
             var update=Clone(cfg);update.User=user.Text.Trim();update.Password=pass.Password;update.Remember=remember;update.Automatic&=remember;
             update.OwnerSid=System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
-            Store.Save(update);cfg=update;Command(true);
+            Store.Save(update,installed);cfg=update;Command(true);
         }).IsDefault=true;
         if(snap.State=="rejected")Add(B(T("连接诊断",14,highlight,false,true),ToDiagnostics,null,32));
     }
@@ -332,7 +332,7 @@ internal sealed partial class MainWindow:Window {
         if(!forget&&(editUser.Text.Trim()==""||editPass.Password=="")){Notify("请输入账号和密码");return;}
         var s=Clone(cfg);s.User=forget?"":editUser.Text.Trim();s.Password=forget?"":editPass.Password;
         s.Remember=!forget&&editRemember;s.Automatic&=s.Remember;s.OwnerSid=System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
-        Store.Save(s);cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;
+        Store.Save(s,installed);cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;
         CloseDrawer();Go(page);Notify(forget?"已忘记账号":"已保存，下次连接生效");
     }
     readonly Grid guide=new Grid{IsHitTestVisible=false};
@@ -476,7 +476,7 @@ internal sealed partial class MainWindow:Window {
         if(!String.IsNullOrEmpty(supplied)){wan=supplied;mode=1;}
         if(mode>=2&&installed&&snap.Version!="2.1.0"&&snap.Version!="2.1.1"){Notify("请先更新后台服务");return;}
         s.Portal=Route(entry,mode,wan);s.Smart=mode==3;s.AutoPortalIP=mode==2;s.Network=adapter;
-        Action save=()=>{Store.Save(s);cfg=s;Go("设置");Notify("网络设置已保存");};
+        Action save=()=>{Store.Save(s,installed);cfg=s;Go("设置");Notify("网络设置已保存");};
         if(mode!=1&&Router.Manual(cfg))Confirm("切换后将不再使用原来手填的 WAN 地址。",save);else save();
     }
     void Adapters(){
@@ -592,7 +592,7 @@ internal sealed partial class MainWindow:Window {
         try{
             var s=Clone(cfg);s.Automatic=enable;
             if(enable&&!installed){if(!await App.InstallFromUI(s)){Notify("未启用开机后台");return;}installed=App.Installed;}
-            else Store.Save(s);
+            else Store.Save(s,installed);
             cfg=s;Go(page,true);
         }catch{Notify("自动连接设置未保存");}finally{busy=false;}
     }
@@ -603,12 +603,20 @@ internal sealed partial class MainWindow:Window {
     async void Admin(string arg){
         if(busy)return;busy=true;
         try{
+            int exit;
             using(var p=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,arg){UseShellExecute=true,Verb="runas"})){
-                await Task.Run(()=>p.WaitForExit());if(p.ExitCode!=0){Notify("操作未完成");return;}
+                await Task.Run(()=>p.WaitForExit());exit=p.ExitCode;
             }
             installed=App.Installed;
-            if(!installed){cfg.Automatic=false;Store.Save(cfg);snap=new Snapshot();}
-            Go("设置");Notify("后台设置已更新");
+            if(arg=="--remove-auto"||!installed){
+                cfg=new Settings{Smart=true,Remember=false,Automatic=false};
+                user.Text="";pass.Clear();remember=false;CloseDrawer();snap=new Snapshot();
+                if(!installed){
+                    cfg=Store.Read();cfg.Automatic=false;
+                    user.Text=cfg.User;pass.Password=cfg.Password;remember=cfg.Remember;
+                }
+            }
+            Go("设置");Notify(exit==0?"后台设置已更新":"操作未完成，请检查后台状态后重试");
         }catch{Notify("已取消或操作未完成");}finally{busy=false;}
     }
     void ServicePage(){
@@ -617,7 +625,7 @@ internal sealed partial class MainWindow:Window {
         Row("开机自动连接","\uE7E8",()=>Auto(!cfg.Automatic),"",cfg.Automatic);
         if(installed){
             if(snap.Version!="2.1.1")Row("更新后台","\uE895",()=>Confirm("更新会备份旧程序并短暂断网。",()=>Admin("--update")));
-            Row("移除开机后台","\uE74D",()=>Confirm("将停止连接并恢复原客户端的启动类型。",()=>Admin("--remove-auto")));
+            Row("移除开机后台","\uE74D",()=>Confirm("将停止连接、清理后台保存的机器级凭据，并恢复原客户端的启动类型。",()=>Admin("--remove-auto")));
         }
     }
     internal static bool Welcome(){
@@ -730,7 +738,7 @@ internal sealed partial class MainWindow:Window {
     void Power(object sender,PowerModeChangedEventArgs e){if(e.Mode==PowerModes.Resume&&local!=null)local.Check();}
     void Personal(object sender,UserPreferenceChangedEventArgs e){if(theme=="系统")Dispatcher.BeginInvoke(new Action(()=>{bool was=dark;Palette();if(was!=dark)Go(page,true);}));}
     internal MainWindow(Settings incoming,bool preview=false){
-        demo=preview;installed=!demo&&App.Installed;cfg=incoming??Store.Read();
+        demo=preview;installed=!demo&&App.Installed;cfg=incoming??Store.Read(installed);
         user.Text=cfg.User;pass.Password=cfg.Password;remember=cfg.Remember;
         Title="Lunagi 3.1.1 · 校园连接";Icon=ReadPhoto("Mark.png");
         WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;ResizeMode=ResizeMode.NoResize;
