@@ -21,4 +21,12 @@ Results.txt 从注入模拟故障开始计时，signal_ms 为首次状态响应�
 
 在源码根目录用 Windows PowerShell 执行 ./migration/Build.ps1。运行 ./migration/Test.ps1 -Phase5Repo <含上述提交的本地仓库路径>。脚本在临时目录提取宿主源码，隔离配置和网卡选择，使用真实 AuthEngine 非服务模式及共享 HostLoop 的模拟核心。未安装服务，未验证真实网络、真实网卡事件或服务控制管理器。
 
-真实路径另需可信配置 TrustedOrigins。第五阶段启动消息未提供此扩展，不能直接替换。不得依据门户响应自动信任目标。服务器身份依据和实际算法兼容性仍分别待证。dns 字段可读取，当前使用系统解析，未实现 Go 自定义 DNS 和私网回退探测。
+真实路径另需可信配置 TrustedOrigins。第五阶段启动消息未提供此扩展，不能直接替换。不得依据门户响应自动信任目标。服务器身份依据和实际算法兼容性仍分别待证。
+
+## 网络适配
+
+宿主选定网卡后按名称唯一匹配，使用首个有效 IPv4 绑定 UDP 和 TCP 源地址。由 Windows 路由表决定实际出口。优先使用宿主 dns，缺省取所选接口的 IPv4 DNS。仅支持 UDP A 及同包顺序 CNAME，取第一个可用地址。未提供 TCP DNS 回退、IPv6 或多地址轮询。HTTPS 使用原始 Host 和证书指纹索引，未放宽证书验证。
+
+仅在已授权 HTTPS 入口、私网自动模式且缺少手工或宿主 WAN 时尝试两个原有 HTTP generate_204 地址。只读取 3xx Location 的 IPv4 参数，不跟随跳转，不提交凭据，不执行网页脚本，不依据 HTTP 204 判定已认证。智能模式可回落本机地址，路由器自动模式缺少 WAN 则停止本次尝试。第五阶段默认 HTTP 入口仍不能直接投入真实认证。
+
+运行 ./migration/TestNetwork.ps1 验证网卡选择、模拟地址参数和回环 DNS、TCP、TLS ClientHello。未测试真实校园网或多网卡物理出口。

@@ -36,10 +36,12 @@ internal sealed class Session {
 
     internal bool External {get;private set;}
     readonly IPAddress localAddress;
+    readonly Func<Uri,HttpWebRequest> transport;
     internal Action BeforeLogin {get;set;}
     internal Func<bool> Cancelled {get;set;}
     internal bool Rejected {get;private set;}
-    internal Session(Settings input, IPAddress source=null) {
+    internal Session(Settings input, IPAddress source=null, Func<Uri,HttpWebRequest> route=null) {
+        transport=route;
         localAddress=source;
         config=input;
         trust=new TrustPolicy(input.TrustedOrigins);
@@ -59,8 +61,8 @@ internal sealed class Session {
 
     HttpWebRequest Request(string address, bool session=false) {
         var target=session?trust.SessionTarget(address,authenticationOrigin):trust.Target(address);
-        var req=(HttpWebRequest)WebRequest.Create(target);
-        if(localAddress!=null)
+        var req=transport==null?(HttpWebRequest)WebRequest.Create(target):transport(target);
+        if(localAddress!=null&&transport==null)
             req.ServicePoint.BindIPEndPointDelegate=(point,remote,retry)=>{
                 if(retry!=0)throw new InvalidOperationException();
                 return new IPEndPoint(localAddress,0);
@@ -70,7 +72,7 @@ internal sealed class Session {
         // Never learn a fingerprint from discovery or use it to accept an invalid chain.
         if(config.CertificateSha256!=null) {
             string pin;
-            if(!config.CertificateSha256.TryGetValue(req.RequestUri.GetLeftPart(UriPartial.Authority),out pin) ||
+            if(!config.CertificateSha256.TryGetValue(target.GetLeftPart(UriPartial.Authority),out pin) ||
                 pin==null || pin.Length!=64 || !pin.All(Uri.IsHexDigit)) throw new InvalidDataException();
             req.ServerCertificateValidationCallback=(sender,certificate,chain,errors)=>{
                 if(errors!=System.Net.Security.SslPolicyErrors.None || certificate==null) return false;
