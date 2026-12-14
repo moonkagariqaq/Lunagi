@@ -47,6 +47,26 @@ func (r *redirectInterceptor) RoundTrip(req *http.Request) (*http.Response, erro
 	for isRedirect(resp.StatusCode) && redirectCount < r.maxRedir {
 		redirectCount++
 
+		location := resp.Header.Get("Location")
+		if location == "" {
+			break
+		}
+
+		nextURL, err := req.URL.Parse(location)
+		if err != nil {
+			resp.Body.Close()
+			return nil, err
+		}
+
+		// Never replay a sensitive request to a different authority.
+		sensitive := req.Method != http.MethodGet || req.Body != nil ||
+			req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != ""
+		if nextURL.User != nil || (req.URL.Scheme == "https" && nextURL.Scheme != "https") ||
+			(sensitive && (req.URL.Scheme != nextURL.Scheme || req.URL.Host != nextURL.Host)) {
+			resp.Body.Close()
+			return nil, fmt.Errorf("untrusted redirect blocked")
+		}
+
 		// Extract routing headers (check both CDC-* and plain variants)
 		area := getCDCHeader(resp, "Area")
 		if area != "" {
@@ -59,17 +79,6 @@ func (r *redirectInterceptor) RoundTrip(req *http.Request) (*http.Response, erro
 		domain := getCDCHeader(resp, "Domain")
 		if domain != "" {
 			r.state.SetDomain(domain)
-		}
-
-		location := resp.Header.Get("Location")
-		if location == "" {
-			break
-		}
-
-		nextURL, err := req.URL.Parse(location)
-		if err != nil {
-			resp.Body.Close()
-			return nil, err
 		}
 
 		// Close old response body

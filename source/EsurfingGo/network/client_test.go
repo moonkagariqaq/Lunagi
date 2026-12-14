@@ -102,3 +102,26 @@ func TestPostOmitsPrivateDiagnostics(t *testing.T) {
 		t.Fatal("private diagnostic output")
 	}
 }
+
+type redirectFixture struct {
+	target string
+	calls  int
+}
+
+func (f *redirectFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.calls++
+	if r.Body != nil {
+		r.Body.Close()
+	}
+	return &http.Response{StatusCode: 307, Header: http.Header{"Location": []string{f.target}}, Body: http.NoBody, Request: r}, nil
+}
+func TestRejectSensitiveRedirect(t *testing.T) {
+	for _, target := range []string{"https://other.invalid/", "//other.invalid/", "http://campus.invalid/", "https://campus.invalid:8443/", "https://user@campus.invalid/"} {
+		f := &redirectFixture{target: target}
+		state := &testState{}
+		_, err := NewHTTPClient(state, f).Post("https://campus.invalid/", "text/plain", strings.NewReader("dummy"))
+		if err == nil || f.calls != 1 {
+			t.Errorf("target %s: calls=%d err=%v", target, f.calls, err)
+		}
+	}
+}
