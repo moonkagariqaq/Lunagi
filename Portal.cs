@@ -34,9 +34,11 @@ internal sealed class Portal {
         return new Portal{Ticket=One(body,"ticket-url"),Login=One(body,"auth-url")};
     }
 
-    internal static byte[] Read(HttpWebRequest request,int limit,out string code) {
+    internal static byte[] Read(HttpWebRequest request,int limit,out string code,bool detectExternal=false) {
         using(var response=(HttpWebResponse)request.GetResponse()) {
             code=response.Headers["Error-Code"];
+            if(detectExternal && response.StatusCode==HttpStatusCode.NoContent && String.IsNullOrEmpty(code))
+                return null;
             if(response.StatusCode!=HttpStatusCode.OK || response.ContentLength>limit)
                 throw new InvalidDataException();
             using(var input=response.GetResponseStream())

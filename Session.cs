@@ -34,14 +34,21 @@ internal sealed class Session {
     internal string Stage { get; private set; }
     internal int Seconds { get; private set; }
 
-    internal Session(Settings input) {
+    internal bool External {get;private set;}
+    readonly IPAddress localAddress;
+    internal Action BeforeLogin {get;set;}
+    internal Func<bool> Cancelled {get;set;}
+    internal bool Rejected {get;private set;}
+    internal Session(Settings input, IPAddress source=null) {
+        localAddress=source;
         config=input;
         trust=new TrustPolicy(input.TrustedOrigins);
         if(!String.IsNullOrEmpty(input.PortalUrl)) {
             if(input.LoginUrl!=null||input.TicketUrl!=null) throw new InvalidDataException();
             var request=Request(input.PortalUrl);
             string status;
-            byte[] page=Portal.Read(request,262144,out status);
+            byte[] page=Portal.Read(request,262144,out status,source!=null);
+            if(page==null){External=true;return;}
             if(!String.IsNullOrEmpty(status)&&status!="0") throw new InvalidDataException();
             var parsed=Portal.Parse(Encoding.UTF8.GetString(page));
             input.TicketUrl=parsed.Ticket;
@@ -53,6 +60,11 @@ internal sealed class Session {
     HttpWebRequest Request(string address, bool session=false) {
         var target=session?trust.SessionTarget(address,authenticationOrigin):trust.Target(address);
         var req=(HttpWebRequest)WebRequest.Create(target);
+        if(localAddress!=null)
+            req.ServicePoint.BindIPEndPointDelegate=(point,remote,retry)=>{
+                if(retry!=0)throw new InvalidOperationException();
+                return new IPEndPoint(localAddress,0);
+            };
         req.UseDefaultCredentials=false;
         // An operator-supplied leaf fingerprint narrows normal Windows PKI trust.
         // Never learn a fingerprint from discovery or use it to accept an invalid chain.
@@ -92,6 +104,8 @@ internal sealed class Session {
         using(var hash=MD5.Create())
             req.Headers["CDC-Checksum"]=BitConverter.ToString(hash.ComputeHash(data)).Replace("-","").ToLowerInvariant();
         req.ContentLength=data.Length;
+        if(action!="logout" && Cancelled!=null && Cancelled())throw new OperationCanceledException();
+        if(action=="login" && BeforeLogin!=null)BeforeLogin();
         using(var stream=req.GetRequestStream()) stream.Write(data,0,data.Length);
         string code;
         byte[] result=Portal.Read(req,negotiate||action=="ticket"?8388608:262144,out code);
@@ -154,7 +168,10 @@ internal sealed class Session {
             var root=XDocument.Load(reader).Root;
             if(root.Name!="response") throw new InvalidDataException();
             string code=Field(root,"response-code");
-            if(code!="" && code!="0") throw new InvalidDataException();
+            if(code!="" && code!="0") {
+                Rejected=action=="login";
+                throw new InvalidDataException();
+            }
             return root;
         }
     }
