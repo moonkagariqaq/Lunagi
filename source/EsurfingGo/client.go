@@ -26,6 +26,7 @@ type Client struct {
 	states            *States
 	session           *Session
 	httpClient        *http.Client
+	loginURL          string
 	keepURL           string
 	termURL           string
 	keepRetry         string
@@ -351,8 +352,7 @@ func (c *Client) getTicketAttempt() (string, error) {
 }
 
 func (c *Client) login(code string) error {
-	c.keepURL = ""
-	c.termURL = ""
+	c.loginURL, c.keepURL, c.termURL, c.keepRetry = "", "", "", ""
 	curTime := time.Now().Format("2006-01-02 15:04:05")
 	var codeTag string
 	if code != "" {
@@ -384,8 +384,9 @@ func (c *Client) login(code string) error {
 		return fmt.Errorf("encrypt login payload: %w", err)
 	}
 
+	loginURL := c.states.GetAuthURL()
 	report("login_attempt", "1")
-	data, err := network.Post(c.httpClient, c.states.GetAuthURL(), encrypted, c.states, nil)
+	data, err := network.Post(c.httpClient, loginURL, encrypted, c.states, nil)
 	if err != nil {
 		return err
 	}
@@ -399,8 +400,9 @@ func (c *Client) login(code string) error {
 		return fmt.Errorf("response-code: %s", responseCode)
 	}
 
-	c.keepURL = extractXMLTag(decrypted, "keep-url")
-	c.termURL = extractXMLTag(decrypted, "term-url")
+	if err := c.bindSessionTargets(loginURL, extractXMLTag(decrypted, "keep-url"), extractXMLTag(decrypted, "term-url")); err != nil {
+		return err
+	}
 	c.keepRetry = extractXMLTag(decrypted, "keep-retry")
 	if c.keepRetry == "" {
 		c.keepRetry = "180"
@@ -409,6 +411,10 @@ func (c *Client) login(code string) error {
 }
 
 func (c *Client) heartbeat(ticket string) error {
+	targetURL, err := c.heartbeatTarget()
+	if err != nil {
+		return err
+	}
 	curTime := time.Now().Format("2006-01-02 15:04:05")
 	payload := fmt.Sprintf(
 		`<?xml version="1.0" encoding="utf-8"?>
@@ -437,10 +443,6 @@ func (c *Client) heartbeat(ticket string) error {
 	encrypted, err := c.session.Encrypt(payload)
 	if err != nil {
 		return err
-	}
-	targetURL := c.keepURL
-	if targetURL == "" {
-		targetURL = c.states.GetAuthURL()
 	}
 	data, err := network.Post(c.httpClient, targetURL, encrypted, c.states, nil)
 	if err != nil {
