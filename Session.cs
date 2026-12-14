@@ -28,19 +28,15 @@ internal sealed class Session {
     const string Agent="CCTP/WinSVR5/1068";
     readonly string id=Guid.NewGuid().ToString("D");
     readonly Settings config;
-    readonly HashSet<string> origins=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    readonly TrustPolicy trust;
+    readonly string authenticationOrigin;
     string ticket,keep,term;
     internal string Stage { get; private set; }
     internal int Seconds { get; private set; }
 
     internal Session(Settings input) {
         config=input;
-        foreach(string origin in input.TrustedOrigins ?? new string[0]) {
-            Uri u=new Uri(origin,UriKind.Absolute);
-            if(u.Scheme!="https" || u.UserInfo!="" || u.PathAndQuery!="/" || u.Fragment!="")
-                throw new InvalidDataException();
-            origins.Add(u.GetLeftPart(UriPartial.Authority));
-        }
+        trust=new TrustPolicy(input.TrustedOrigins);
         if(!String.IsNullOrEmpty(input.PortalUrl)) {
             if(input.LoginUrl!=null||input.TicketUrl!=null) throw new InvalidDataException();
             var request=Request(input.PortalUrl);
@@ -51,20 +47,12 @@ internal sealed class Session {
             input.TicketUrl=parsed.Ticket;
             input.LoginUrl=parsed.Login;
         }
-        Target(input.LoginUrl);
-        Target(input.TicketUrl);
+        authenticationOrigin=trust.BindAuthentication(input.TicketUrl,input.LoginUrl);
     }
 
-    Uri Target(string address) {
-        Uri u;
-        if(!Uri.TryCreate(address,UriKind.Absolute,out u) || u.Scheme!="https" ||
-           u.UserInfo!="" || u.Fragment!="" || !origins.Contains(u.GetLeftPart(UriPartial.Authority)))
-            throw new InvalidDataException();
-        return u;
-    }
-
-    HttpWebRequest Request(string address) {
-        var req=(HttpWebRequest)WebRequest.Create(Target(address));
+    HttpWebRequest Request(string address, bool session=false) {
+        var target=session?trust.SessionTarget(address,authenticationOrigin):trust.Target(address);
+        var req=(HttpWebRequest)WebRequest.Create(target);
         req.UseDefaultCredentials=false;
         // An operator-supplied leaf fingerprint narrows normal Windows PKI trust.
         // Never learn a fingerprint from discovery or use it to accept an invalid chain.
@@ -90,12 +78,12 @@ internal sealed class Session {
 
     byte[] Post(string address,string payload,string action,out bool updated) {
         bool negotiate=action=="negotiate";
-        var req=Request(address);
+        var req=Request(address,true);
         req.Method="POST";
         req.ContentType="application/x-www-form-urlencoded";
         req.Accept="text/html,text/xml,application/xhtml+xml,application/x-javascript,*/*";
         req.Headers["Client-ID"]=id;
-        req.Headers["Algo-ID"]=negotiate?Guid.Empty.ToString():Profile.Id;
+        req.Headers["Algo-ID"]=negotiate?Guid.Empty.ToString():profile.Id;
         if(!String.IsNullOrEmpty(config.SchoolId)) req.Headers["CDC-SchoolId"]=config.SchoolId;
         if(!String.IsNullOrEmpty(config.Domain)) req.Headers["CDC-Domain"]=config.Domain;
         if(!String.IsNullOrEmpty(config.Area)) req.Headers["CDC-Area"]=config.Area;
@@ -112,8 +100,11 @@ internal sealed class Session {
         return result;
     }
 
+    Profile profile;
+
     void RequireProfile(byte[] data) {
-        if(!Wire.Recognized(data)) {
+        profile=Wire.Resolve(data);
+        if(profile==null) {
             Stage="unsupported_algorithm";
             throw new InvalidDataException();
         }
@@ -142,16 +133,17 @@ internal sealed class Session {
         }
         string text="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"+x.ToString(SaveOptions.DisableFormatting);
         bool updated;
-        string body=Wire.Seal(text);
+        string body=Wire.Seal(profile,text);
         byte[] data=Post(url,body,action,out updated);
         if(updated) {
             // Only a credential-free ticket request can be repeated, once, with the same client ID.
             RequireProfile(data);
+            body=Wire.Seal(profile,text);
             data=Post(url,body,action,out updated);
             if(updated) {Stage="negotiation_loop";throw new InvalidDataException();}
         }
         if(data.Length>262144) throw new InvalidDataException();
-        string plain=Wire.Open(Encoding.ASCII.GetString(data).Trim());
+        string plain=Wire.Open(profile,Encoding.ASCII.GetString(data).Trim());
         var settings=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=131072};
         using(var reader=XmlReader.Create(new StringReader(plain),settings)) {
             var root=XDocument.Load(reader).Root;
@@ -180,8 +172,8 @@ internal sealed class Session {
             if(ticket=="") throw new InvalidDataException();
             var result=Exchange(config.LoginUrl,"login");
             string k=Field(result,"keep-url"),t=Field(result,"term-url");
-            Target(k);
-            if(t!="") Target(t);
+            trust.SessionTarget(k,authenticationOrigin);
+            if(t!="") trust.SessionTarget(t,authenticationOrigin);
             keep=k;term=t;
             string interval=Field(result,"keep-retry");
             Seconds=interval==""?180:Interval(interval);
