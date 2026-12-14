@@ -13,6 +13,6 @@ class Loopback {
                 (errors & ~SslPolicyErrors.RemoteCertificateChainErrors)==0 &&
                 BitConverter.ToString(cert.GetRawCertData())==pin;
         };
-        return Program.Main();
+        return Program.Main(new string[0]);
     }
 }

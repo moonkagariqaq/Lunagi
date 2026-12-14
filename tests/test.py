@@ -23,9 +23,20 @@ def seal(message):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
+    def do_GET(self):
+        assert self.path=='/index.cgi'
+        dest='http://121.8.177.212:7001' if scenario=='downgrade' else origin
+        page=portal(dest).encode()
+        self.send_response(200);self.send_header('Content-Length',str(len(page)));self.end_headers()
+        self.wfile.write(page)
     def do_POST(self):
         try:
+            if not paths: ids.clear()
+            ids.add(self.headers['Client-ID'])
+            assert len(ids)==1
             n=len(paths)
+            if scenario=='refresh' and n>=2:n-=1
+            if scenario=='loop' and n==2:n=1
             paths.append(self.path)
             data=self.rfile.read(int(self.headers['Content-Length']))
             assert self.headers['CDC-Checksum']==hashlib.md5(data).hexdigest()
@@ -33,8 +44,9 @@ class Handler(BaseHTTPRequestHandler):
             assert self.headers['Algo-ID']==(algo.decode() if n else '00000000-0000-0000-0000-000000000000')
             if scenario=='redirect':
                 self.send_response(307);self.send_header('Location','/other');self.end_headers();return
-            if n==0:
-                assert data==self.headers['Algo-ID'].encode()
+            update=n==1 and (scenario=='loop' or (scenario=='refresh' and len(paths)==2))
+            if update or n==0:
+                if n==0:assert data==self.headers['Algo-ID'].encode()
                 body=b'ZSM'+bytes([4])+b'demo'+bytes([36])+(algo if scenario!='unknown' else b'00000000-0000-0000-0000-000000000001')
             else:
                 assert b'fiction' not in data
@@ -52,35 +64,46 @@ class Handler(BaseHTTPRequestHandler):
                 if n==1 and scenario=='duplicate':reply+='<ticket>other</ticket>'
                 if n==3 and scenario=='badbeat':reply='<interval>0</interval>'
                 body=seal('<response-code>0</response-code>'+reply)
-            self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers()
+            self.send_response(200)
+            if update or n==0 or (scenario=='login200' and n==2):self.send_header('Error-Code','200')
+            self.send_header('Content-Length',str(len(body)));self.end_headers()
             self.wfile.write(body)
         except Exception as error:
             errors.append(type(error).__name__)
             self.send_error(500)
 
+def portal(url):
+    return ('<!--//config.campus.js.chinatelecom.com<config><ticket-url><![CDATA['+url+'/ticket]]></ticket-url>'
+            '<auth-url><![CDATA['+url+'/login]]></auth-url></config>//config.campus.js.chinatelecom.com-->')
+ids=set()
 with tempfile.TemporaryDirectory() as tmp:
     t=Path(tmp)
     key,cert,der,runner=[str(t/v) for v in ['key.pem','cert.pem','cert.der','Test.exe']]
     sp.check_call(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],stderr=sp.DEVNULL)
     sp.check_call(['openssl','x509','-in',cert,'-outform','DER','-out',der])
     csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-    sp.check_call([str(csc),'/nologo','/optimize+','/platform:x64','/main:Loopback','/out:'+runner,'/r:System.Xml.Linq.dll','/r:System.Web.Extensions.dll','Profile.cs','Wire.cs','Session.cs','Program.cs',str(Path('tests/Loopback.cs'))])
+    sp.check_call([str(csc),'/nologo','/optimize+','/platform:x64','/main:Loopback','/out:'+runner,'/r:System.Xml.Linq.dll','/r:System.Web.Extensions.dll','Profile.cs','Portal.cs','Wire.cs','Session.cs','Program.cs',str(Path('tests/Loopback.cs'))])
     srv=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert,key)
     srv.socket=tls.wrap_socket(srv.socket,server_side=True)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     origin='https://127.0.0.1:'+str(srv.server_port)
-    for scenario,total,final in [('untrusted',0,'negotiate'),('http',0,'configuration'),('unknown',1,'unsupported_algorithm'),('redirect',1,'negotiate'),('duplicate',2,'ticket'),('foreign',3,'login'),('badbeat',4,'heartbeat'),('lifecycle',5,'confirmed')]:
+    for scenario,total,final in [('pinnedSelfSigned',0,'negotiate'),('missingPin',0,'negotiate'),('downgrade',0,'configuration'),('refresh',6,'confirmed'),('loop',3,'negotiation_loop'),('login200',3,'login'),('untrusted',0,'negotiate'),('http',0,'configuration'),('unknown',1,'unsupported_algorithm'),('redirect',1,'negotiate'),('duplicate',2,'ticket'),('foreign',3,'login'),('badbeat',4,'heartbeat'),('lifecycle',5,'confirmed')]:
         paths=[]; errors=[]
         cfg=dict(TrustedOrigins=[origin],TicketUrl=origin+'/ticket',LoginUrl=origin+'/login',User='demo<&',Password='fiction<&>pass',IP='192.0.2.3',Gateway='192.0.2.1',Mac='mock')
+        if scenario in ['downgrade','refresh']:
+            del cfg['TicketUrl'],cfg['LoginUrl']
+            cfg['PortalUrl']=origin+'/index.cgi'
+        if scenario=='pinnedSelfSigned':cfg['CertificateSha256']={origin:hashlib.sha256(t.joinpath('cert.der').read_bytes()).hexdigest()}
+        if scenario=='missingPin':cfg['CertificateSha256']={}
         if scenario=='http':cfg['LoginUrl']=cfg['LoginUrl'].replace('https:', 'http:')
-        cmd=[str(Path('Moonlight-I.exe').resolve())] if scenario in ['untrusted','http'] else [runner,der]
+        cmd=[str(Path('Moonlight-I.exe').resolve())] if scenario in ['untrusted','http','pinnedSelfSigned','missingPin'] else [runner,der]
         result=sp.run(cmd,input=json.dumps(cfg)+'\n{"action":"check"}\n{"action":"stop"}\n',text=True,capture_output=True,timeout=25)
         events=[json.loads(line) for line in result.stdout.splitlines()]
         assert not errors and len(paths)==total and events and events[-1]['message']==final,(scenario,errors,paths,events)
         assert 'fiction' not in result.stdout+result.stderr and 'fake' not in result.stdout+result.stderr
-        if scenario=='lifecycle':
+        if scenario in ['lifecycle','refresh']:
             assert [e['type'] for e in events]==['online','schedule','heartbeat','schedule','stopped']
             assert events[1]['message']=='60' and events[3]['message']=='45' and result.returncode==0
         else:assert result.returncode==1

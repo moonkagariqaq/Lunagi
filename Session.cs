@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Collections.Generic;
 
 internal sealed class Settings {
+    public string PortalUrl {get;set;}
     public string TicketUrl {get;set;}
     public string LoginUrl {get;set;}
     public string User {get;set;}
@@ -19,6 +20,7 @@ internal sealed class Settings {
     public string SchoolId {get;set;}
     public string Area {get;set;}
     public string Domain {get;set;}
+    public Dictionary<string,string> CertificateSha256 {get;set;}
     public string[] TrustedOrigins {get;set;}
 }
 
@@ -39,6 +41,16 @@ internal sealed class Session {
                 throw new InvalidDataException();
             origins.Add(u.GetLeftPart(UriPartial.Authority));
         }
+        if(!String.IsNullOrEmpty(input.PortalUrl)) {
+            if(input.LoginUrl!=null||input.TicketUrl!=null) throw new InvalidDataException();
+            var request=Request(input.PortalUrl);
+            string status;
+            byte[] page=Portal.Read(request,262144,out status);
+            if(!String.IsNullOrEmpty(status)&&status!="0") throw new InvalidDataException();
+            var parsed=Portal.Parse(Encoding.UTF8.GetString(page));
+            input.TicketUrl=parsed.Ticket;
+            input.LoginUrl=parsed.Login;
+        }
         Target(input.LoginUrl);
         Target(input.TicketUrl);
     }
@@ -51,14 +63,35 @@ internal sealed class Session {
         return u;
     }
 
-    byte[] Post(string address,string payload,bool negotiate) {
+    HttpWebRequest Request(string address) {
         var req=(HttpWebRequest)WebRequest.Create(Target(address));
-        req.Method="POST";
+        req.UseDefaultCredentials=false;
+        // An operator-supplied leaf fingerprint narrows normal Windows PKI trust.
+        // Never learn a fingerprint from discovery or use it to accept an invalid chain.
+        if(config.CertificateSha256!=null) {
+            string pin;
+            if(!config.CertificateSha256.TryGetValue(req.RequestUri.GetLeftPart(UriPartial.Authority),out pin) ||
+                pin==null || pin.Length!=64 || !pin.All(Uri.IsHexDigit)) throw new InvalidDataException();
+            req.ServerCertificateValidationCallback=(sender,certificate,chain,errors)=>{
+                if(errors!=System.Net.Security.SslPolicyErrors.None || certificate==null) return false;
+                using(var sha=SHA256.Create()) {
+                    string actual=BitConverter.ToString(sha.ComputeHash(certificate.GetRawCertData())).Replace("-","");
+                    return String.Equals(pin,actual,StringComparison.OrdinalIgnoreCase);
+                }
+            };
+        }
         req.AllowAutoRedirect=false;
         req.Proxy=null;
         req.KeepAlive=false;
         req.Timeout=req.ReadWriteTimeout=12000;
         req.UserAgent=Agent;
+        return req;
+    }
+
+    byte[] Post(string address,string payload,string action,out bool updated) {
+        bool negotiate=action=="negotiate";
+        var req=Request(address);
+        req.Method="POST";
         req.ContentType="application/x-www-form-urlencoded";
         req.Accept="text/html,text/xml,application/xhtml+xml,application/x-javascript,*/*";
         req.Headers["Client-ID"]=id;
@@ -72,20 +105,17 @@ internal sealed class Session {
             req.Headers["CDC-Checksum"]=BitConverter.ToString(hash.ComputeHash(data)).Replace("-","").ToLowerInvariant();
         req.ContentLength=data.Length;
         using(var stream=req.GetRequestStream()) stream.Write(data,0,data.Length);
-        using(var response=(HttpWebResponse)req.GetResponse()) {
-            int limit=negotiate?8388608:262144;
-            var error=response.Headers["Error-Code"];
-            if(response.StatusCode!=HttpStatusCode.OK || response.ContentLength>limit ||
-               (!String.IsNullOrEmpty(error) && error!="0")) throw new InvalidDataException();
-            using(var input=response.GetResponseStream())
-            using(var output=new MemoryStream()) {
-                byte[] buf=new byte[8192];int n;
-                while((n=input.Read(buf,0,buf.Length))>0) {
-                    if(output.Length+n>limit) throw new InvalidDataException();
-                    output.Write(buf,0,n);
-                }
-                return output.ToArray();
-            }
+        string code;
+        byte[] result=Portal.Read(req,negotiate||action=="ticket"?8388608:262144,out code);
+        updated=code=="200" && (negotiate||action=="ticket");
+        if(!updated && !String.IsNullOrEmpty(code) && code!="0") throw new InvalidDataException();
+        return result;
+    }
+
+    void RequireProfile(byte[] data) {
+        if(!Wire.Recognized(data)) {
+            Stage="unsupported_algorithm";
+            throw new InvalidDataException();
         }
     }
 
@@ -111,7 +141,16 @@ internal sealed class Session {
             if(action=="ticket") x.Add(new XElement("gwip",config.Gateway));
         }
         string text="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"+x.ToString(SaveOptions.DisableFormatting);
-        byte[] data=Post(url,Wire.Seal(text),false);
+        bool updated;
+        string body=Wire.Seal(text);
+        byte[] data=Post(url,body,action,out updated);
+        if(updated) {
+            // Only a credential-free ticket request can be repeated, once, with the same client ID.
+            RequireProfile(data);
+            data=Post(url,body,action,out updated);
+            if(updated) {Stage="negotiation_loop";throw new InvalidDataException();}
+        }
+        if(data.Length>262144) throw new InvalidDataException();
         string plain=Wire.Open(Encoding.ASCII.GetString(data).Trim());
         var settings=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=131072};
         using(var reader=XmlReader.Create(new StringReader(plain),settings)) {
@@ -135,8 +174,8 @@ internal sealed class Session {
             if(String.IsNullOrWhiteSpace(config.User)||String.IsNullOrEmpty(config.Password))
                 throw new InvalidDataException();
             Stage="negotiate";
-            byte[] module=Post(config.TicketUrl,Guid.Empty.ToString(),true);
-            if(!Wire.Recognized(module)){Stage="unsupported_algorithm";throw new InvalidDataException();}
+            bool updated;
+            RequireProfile(Post(config.TicketUrl,Guid.Empty.ToString(),"negotiate",out updated));
             ticket=Field(Exchange(config.TicketUrl,"ticket"),"ticket");
             if(ticket=="") throw new InvalidDataException();
             var result=Exchange(config.LoginUrl,"login");
