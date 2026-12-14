@@ -32,9 +32,9 @@ class Vectors {
         Check(counts[0]==6 && counts[1]==6,"coverage");
         Console.WriteLine("PASS 12 C-reference vectors, both directions");
         string id="DF4FF2CD-3387-4377-9A91-E90E05081073";
-        byte[] observed=Encoding.ASCII.GetBytes("ZSM"+(char)64+new string('X',64)+(char)36+id);
+        byte[] observed=Encoding.ASCII.GetBytes("001"+(char)64+new string('X',64)+(char)36+id);
         Check(Wire.Resolve(observed)==null,"unknown profile");
-        Check(Wire.Resolve(Encoding.ASCII.GetBytes("ZSM$"+Profile.Legacy.Id+"$"+Profile.Windows.Id))==null,"ambiguous");
+        Check(Wire.Resolve(Encoding.ASCII.GetBytes("001$"+Profile.Legacy.Id+"$"+Profile.Windows.Id))==null,"ambiguous");
         Console.WriteLine("PASS unsupported and ambiguous profiles rejected");
     }
     static bool Equal(byte[] a,byte[] b) {return Convert.ToBase64String(a)==Convert.ToBase64String(b);}

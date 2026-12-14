@@ -103,7 +103,12 @@ internal sealed class Session {
     Profile profile;
 
     void RequireProfile(byte[] data) {
-        profile=Wire.Resolve(data);
+        Guid id;
+        if(!Wire.TryReadId(data,out id)) {
+            Stage=Stage=="ticket"?"invalid_update":"invalid_negotiation";
+            throw new InvalidDataException();
+        }
+        profile=Profile.Lookup(id);
         if(profile==null) {
             Stage="unsupported_algorithm";
             throw new InvalidDataException();
@@ -189,6 +194,15 @@ internal sealed class Session {
         try {
             if(String.IsNullOrEmpty(term)) return false;
             return Field(Exchange(term,"logout"),"response-code")=="0";
-        } finally {ticket=keep=term=null;}
+        } catch(WebException) {
+            // A peer closing after POST does not confirm logout. Never replay it.
+            return false;
+        } catch(InvalidDataException) { return false; }
+          catch(XmlException) { return false; }
+          catch(InvalidOperationException) { return false; }
+          catch(DecoderFallbackException) { return false; }
+          catch(CryptographicException) { return false; }
+          catch(IOException) { return false; }
+        finally {ticket=keep=term=null;}
     }
 }

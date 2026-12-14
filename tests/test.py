@@ -1,5 +1,5 @@
 """Offline only. Python TLS endpoint, OpenSSL wire codec and synthetic account."""
-import json, re, ssl, subprocess as sp, tempfile, threading, hashlib, os
+import sys, json, re, ssl, subprocess as sp, tempfile, threading, hashlib, os
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree as ET
@@ -36,7 +36,7 @@ class Handler(BaseHTTPRequestHandler):
             assert len(ids)==1
             global first,second,iv,algo
             n=len(paths)
-            if scenario in ('refresh','switch') and n>=2:n-=1
+            if scenario in ('refresh','switch','badprefix','shortfield') and n>=2:n-=1
             if scenario=='loop' and n==2:n=1
             paths.append(self.path)
             data=self.rfile.read(int(self.headers['Content-Length']))
@@ -45,13 +45,15 @@ class Handler(BaseHTTPRequestHandler):
             assert self.headers['Algo-ID']==(algo.decode() if n else '00000000-0000-0000-0000-000000000000')
             if scenario=='redirect':
                 self.send_response(307);self.send_header('Location','/other');self.end_headers();return
-            update=n==1 and (scenario=='loop' or (scenario in ('refresh','switch') and len(paths)==2))
+            update=n==1 and (scenario=='loop' or (scenario in ('refresh','switch','badprefix','shortfield') and len(paths)==2))
             if update or n==0:
                 if n==0:assert data==self.headers['Algo-ID'].encode()
                 if update and scenario=='switch':
                     first,second,iv=keys[3:]
                     algo=windows
-                body=b'ZSM'+bytes([4])+b'demo'+bytes([36])+(algo if scenario!='unknown' else b'00000000-0000-0000-0000-000000000001')
+                prefix=b'BAD' if (update and scenario=='badprefix') or (n==0 and scenario=='badinit') else b'001'
+                body=prefix+bytes([64])+b'x'*64+bytes([36])+(algo if scenario!='unknown' else b'00000000-0000-0000-0000-000000000001')
+                if update and scenario=='shortfield':body=body[:-1]
             else:
                 assert b'fiction' not in data
                 raw=layer(layer(bytes.fromhex(data.decode()),second,True),first,True).rstrip(bytes(1))
@@ -67,7 +69,11 @@ class Handler(BaseHTTPRequestHandler):
                 reply=['','<ticket>fake&amp;one</ticket>',f'<keep-url>{keep}</keep-url><term-url>{origin}/logout</term-url><keep-retry>60</keep-retry>','<interval>45</interval>',''][n]
                 if n==1 and scenario=='duplicate':reply+='<ticket>other</ticket>'
                 if n==3 and scenario=='badbeat':reply='<interval>0</interval>'
+                if n==4 and scenario=='closed':
+                    self.close_connection=True
+                    return
                 body=seal('<response-code>0</response-code>'+reply)
+                if n==4 and scenario=='empty':body=b''
             self.send_response(200)
             if update or n==0 or (scenario=='login200' and n==2):self.send_header('Error-Code','200')
             self.send_header('Content-Length',str(len(body)));self.end_headers()
@@ -95,7 +101,15 @@ with tempfile.TemporaryDirectory() as tmp:
     srv.socket=tls.wrap_socket(srv.socket,server_side=True)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     origin='https://127.0.0.1:'+str(srv.server_port)
-    for scenario,total,final in [('pinnedSelfSigned',0,'negotiate'),('missingPin',0,'negotiate'),('downgrade',0,'configuration'),('refresh',6,'confirmed'),('switch',6,'confirmed'),('windows',5,'confirmed'),('loop',3,'negotiation_loop'),('login200',3,'login'),('untrusted',0,'negotiate'),('http',0,'configuration'),('unknown',1,'unsupported_algorithm'),('redirect',1,'negotiate'),('duplicate',2,'ticket'),('foreign',3,'login'),('trustedForeign',3,'login'),('splitTrusted',0,'configuration'),('badbeat',4,'heartbeat'),('lifecycle',5,'confirmed')]:
+    original=[('pinnedSelfSigned',0,'negotiate'),('missingPin',0,'negotiate'),('downgrade',0,'configuration'),('refresh',6,'confirmed'),('switch',6,'confirmed'),('windows',5,'confirmed'),('loop',3,'negotiation_loop'),('login200',3,'login'),('untrusted',0,'negotiate'),('http',0,'configuration'),('unknown',1,'unsupported_algorithm'),('redirect',1,'negotiate'),('duplicate',2,'ticket'),('foreign',3,'login'),('trustedForeign',3,'login'),('splitTrusted',0,'configuration'),('badbeat',4,'heartbeat'),('lifecycle',5,'confirmed')]
+    diff=[('badinit',1,'invalid_negotiation'),('badprefix',2,'invalid_update'),('shortfield',2,'invalid_update'),
+          ('closed',5,'unconfirmed'),('empty',5,'unconfirmed')]
+    mode=sys.argv[1:]
+    if mode==['--diff']:cases=[c for c in original if c[0] in ('switch','loop','login200','unknown')]+diff
+    elif mode==['--baseline']:cases=diff
+    elif not mode:cases=original+diff
+    else:raise ValueError('unknown test mode')
+    for scenario,total,final in cases:
         paths=[]; errors=[]
         algo=windows if scenario=='windows' else legacy
         first,second,iv=keys[3:] if scenario=='windows' else keys[:3]
@@ -111,12 +125,20 @@ with tempfile.TemporaryDirectory() as tmp:
         cmd=[str(Path('Moonlight-I.exe').resolve())] if scenario in ['untrusted','http','pinnedSelfSigned','missingPin'] else [runner,der]
         result=sp.run(cmd,input=json.dumps(cfg)+'\n{"action":"check"}\n{"action":"stop"}\n',text=True,capture_output=True,timeout=25)
         events=[json.loads(line) for line in result.stdout.splitlines()]
+        if mode==['--baseline']:
+            assert not errors and events
+            print('OBSERVED',scenario,'requests',len(paths),'login',paths.count('/login'),'logout',paths.count('/logout'),events[-1])
+            continue
         assert not errors and len(paths)==total and events and events[-1]['message']==final,(scenario,errors,paths,events)
         assert 'fiction' not in result.stdout+result.stderr and 'fake' not in result.stdout+result.stderr
         if scenario in ['lifecycle','refresh','windows','switch']:
             assert [e['type'] for e in events]==['online','schedule','heartbeat','schedule','stopped']
             assert events[1]['message']=='60' and events[3]['message']=='45' and result.returncode==0
-        else:assert result.returncode==1
+        elif scenario in ['closed','empty']:
+            assert paths.count('/logout')==1 and events[-1]['type']=='stopped' and result.returncode==0
+        else:
+            assert result.returncode==1
+            if scenario in ('badinit','badprefix','shortfield'):assert '/login' not in paths
         print('PASS',scenario,'requests',len(paths))
     srv.shutdown();srv.server_close()
 

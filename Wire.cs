@@ -49,20 +49,31 @@ internal static class Wire {
     }
 
     internal static Profile Resolve(byte[] module) {
+        Guid id;
+        return TryReadId(module,out id) ? Profile.Lookup(id) : null;
+    }
+
+    // Restricted 001 format. This validates framing, not the origin of the data.
+    internal static bool TryReadId(byte[] module,out Guid result) {
+        result=Guid.Empty;
+        if(module==null || module.Length<5 || module[0]!='0' || module[1]!='0' || module[2]!='1')
+            return false;
         // Only two length-delimited header fields. No tail scanning or module execution.
         int pos=3;
         Guid? id=null;
         for(int i=0;i<2;i++) {
-            if(pos>=module.Length) return null;
+            if(pos>=module.Length) return false;
             int len=module[pos++];
-            if(len>module.Length-pos) return null;
+            if(len>module.Length-pos) return false;
             Guid found;
             if(len==36 && Guid.TryParseExact(Encoding.ASCII.GetString(module,pos,len),"D",out found)) {
-                if(id.HasValue && id.Value!=found) return null;
+                if(id.HasValue && id.Value!=found) return false;
                 id=found;
             }
             pos+=len;
         }
-        return id.HasValue ? Profile.Lookup(id.Value) : null;
+        if(!id.HasValue) return false;
+        result=id.Value;
+        return true;
     }
 }

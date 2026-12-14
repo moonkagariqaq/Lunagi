@@ -1,4 +1,6 @@
-﻿# Moonlight Prototype I · 双层 AES 互操作版
+﻿当前差异修订见 [Differential.md](Differential.md)，下方 18 项为上一版本记录。本版仅执行 9 项差异验证。
+
+# Moonlight Prototype I · 双层 AES 互操作版
 
 独立 Windows x64 控制台程序，系统 .NET Framework 4.8。尚未接入产品。仅作离线和本机模拟实验，不要填写真实凭据。History-abc3fe8.md 和 Dot 的 HANDOFF.md 是先前记录，本版变更以下文为准。
 
