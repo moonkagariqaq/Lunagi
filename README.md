@@ -2,6 +2,17 @@
 
 # Lunagi · 月澜
 
+> **发布暂停** · 3.1.1 仍是 main 的产品基线。发行物的 Defender 检测尚未解除，暂不建议下载安装或绕过安全防护。下方安装说明仅供历史参考。
+
+## 研发状态 · 2026-12-14
+
+Moonlight I–V 逐步改进会话调度、故障恢复和重定向保护。VI 已冻结。Research 的现场观测确认断网恢复后仍需手动登录。
+
+**新 C# 核心尚未通过真实认证验收。** 独立的 [Prototype I](https://github.com/moonkagariqaq/Lunagi/tree/prototype-i) 已推进至 [migration-prep](https://github.com/moonkagariqaq/Lunagi/tree/migration-prep) 的 `fd899f9`，增加网卡、DNS 与门户地址适配。产品仍使用原有核心。
+
+[按提交查看研发历史与实验数据](CHANGELOG.md) · [查看发布阻断与验收条件](ROADMAP.md)
+
+
 **安静地，保持连接。**  Windows 校园网连接助手，原名 CampusLink。3.1 初月（First Moon）适配广东天翼校园的部分网络环境，非官方客户端。未验证其他学校，暂不支持需要短信验证码的流程。
 
 | 晨汐 | 月澜 | 暮樱 |
