@@ -1,0 +1,641 @@
+diff --git a/source/CampusLink.cs b/source/CampusLink.cs
+index 60539c0..6fe001a 100644
+--- a/source/CampusLink.cs
++++ b/source/CampusLink.cs
+@@ -56,14 +56,23 @@ internal static class App {
+     }
+     internal static bool Installed {get {try {return ServiceController.GetServices().Any(s=>s.ServiceName==ServiceName);}catch{return false;}}}
+     internal static string ExtractCore(string directory) {
+-        byte[] bytes;
+-        using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("campus-core"))
+-        using(var m=new MemoryStream()){if(s==null)throw new IOException("认证模块缺失");s.CopyTo(m);bytes=m.ToArray();}
+         Directory.CreateDirectory(directory);
+-        string hash;using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
+-        string path=Path.Combine(directory,"campus-core.exe");bool good=false;
+-        if(File.Exists(path))using(var sha=SHA256.Create())using(var f=File.OpenRead(path))good=BitConverter.ToString(sha.ComputeHash(f)).Replace("-","")==hash;
+-        if(!good)File.WriteAllBytes(path,bytes);
++        string path=Path.Combine(directory,"campus-core.exe");
++        using(var src=Assembly.GetExecutingAssembly().GetManifestResourceStream("campus-core")){
++            if(src==null)throw new IOException("认证模块缺失");
++            if(File.Exists(path)){
++                using(var sha=SHA256.Create())
++                using(var file=File.OpenRead(path)){
++                    if(file.Length==src.Length&&sha.ComputeHash(src).SequenceEqual(sha.ComputeHash(file)))return path;
++                }
++                src.Position=0;
++            }
++            string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
++            try{
++                using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))src.CopyTo(output);
++                if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
++            }finally{if(File.Exists(temp))File.Delete(temp);}
++        }
+         return path;
+     }
+     internal static async Task<bool> InstallFromUI(Settings settings) {
+@@ -91,12 +100,17 @@ internal sealed class Settings {
+     public string User="",Password="",Network="",Portal="http://121.8.177.212:7001/index.cgi",OwnerSid="";
+     public bool Smart=false,AutoPortalIP=false;
+     public bool Remember=true,Automatic=true;
++    // Fields are strings or value types. Keep session copies independent of UI edits.
++    internal Settings Copy(){return (Settings)MemberwiseClone();}
+ }
+ internal static class Store {
+     static string LocalFile {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CampusLink","settings.dat");}}
+     internal static string MachineFile {get{return Path.Combine(App.Data,"settings.dat");}}
+     internal static Settings Read(bool machineOnly=false) {
+         string path=machineOnly||File.Exists(MachineFile)?MachineFile:LocalFile;
++        return ReadFile(path);
++    }
++    internal static Settings ReadFile(string path){
+         if(!File.Exists(path))return new Settings{Smart=true,Automatic=false,Remember=false};
+         byte[] bytes=File.ReadAllBytes(path);
+         var scope=path==MachineFile?DataProtectionScope.LocalMachine:DataProtectionScope.CurrentUser;
+@@ -105,16 +119,38 @@ internal static class Store {
+     }
+     internal static void Save(Settings settings,bool machine=false) {
+         string path=machine||File.Exists(MachineFile)?MachineFile:LocalFile;
++        WriteFile(path,settings);
++    }
++    internal static bool Forget(Settings cleared,string user){
++        bool machine=File.Exists(MachineFile);
++        Save(cleared,machine);
++        return !machine||TryClearMatching(LocalFile,user);
++    }
++    internal static bool TryClearMatching(string path,string user){
++        try{ClearMatching(path,user);return true;}
++        catch{return false;}
++    }
++    internal static void ClearMatching(string path,string user){
++        if(string.IsNullOrEmpty(user)||!File.Exists(path))return;
++        var old=ReadFile(path);
++        if(old.User!=user)return;
++        old.Remember=false;
++        WriteFile(path,old);
++    }
++    internal static void WriteFile(string path,Settings settings){
+         Directory.CreateDirectory(Path.GetDirectoryName(path));
+         var copy=new Settings {User=settings.Remember?settings.User:"",Password=settings.Remember?settings.Password:"",Remember=settings.Remember,Automatic=settings.Automatic&&settings.Remember,Network=settings.Network,Smart=settings.Smart,AutoPortalIP=settings.AutoPortalIP,Portal=settings.Portal,OwnerSid=settings.OwnerSid};
+         byte[] encrypted=ProtectedData.Protect(Encoding.UTF8.GetBytes(App.Json.Serialize(copy)),null,path==MachineFile?DataProtectionScope.LocalMachine:DataProtectionScope.CurrentUser);
+         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+-        File.WriteAllBytes(temp,encrypted);
+-        if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
++        try{
++            File.WriteAllBytes(temp,encrypted);
++            if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
++        }finally{if(File.Exists(temp))File.Delete(temp);}
+     }
+ }
+ internal sealed class Adapter {
+     public string Name,IP,DNS,Gateway;
++    internal string Binding {get{return Name+"|"+IP+"|"+Gateway+"|"+DNS;}}
+     public override string ToString(){return Name+" · "+IP;}
+     internal static List<Adapter> List() {
+         var result=new List<Adapter>();
+@@ -137,44 +173,129 @@ internal sealed class Adapter {
+ internal sealed class Snapshot {
+     public bool Running,Desired,Installed; public long Since,Heartbeat; public int Drops,Recoveries; public string Version="";
+     public string State="idle",Message="尚未连接",Network="";
++    public long Requests,CoreStarts,Restarts,DiscardedStarts,LoginAttempts;
+     public string[] Logs=new string[0];
+ }
++// Driven by the core's advertised interval, never by wall clock or UI polling.
++internal sealed class ProgressDeadline {
++    readonly Func<long> now;
++    long deadline,lastPoll,lease,sequence;
++    bool confirming;
++    // Only a sequenced session-loop wait arms the short deadline.
++    internal bool ObserveLoop(string kind,string text){
++        long id;
++        if(!long.TryParse(text,out id)||id<=sequence)return false;
++        sequence=id;
++        lease=kind=="idle"?now()+16:0;
++        confirming=false;
++        return true;
++    }
++    bool probing;
++    readonly int grace,confirm;
++    internal ProgressDeadline(Func<long> clock,int grace=120,int confirm=90){
++        now=clock;this.grace=grace;this.confirm=confirm;Progress(120);
++    }
++    internal void Progress(int seconds){
++        deadline=now()+seconds+grace;
++        probing=false;
++    }
++    internal void Observe(string type,string text){
++        int seconds;
++        if(type=="schedule"&&int.TryParse(text,out seconds)&&seconds>=1&&seconds<=3600)Progress(seconds);
++        else if(type=="online"||type=="heartbeat")Progress(3600); // older cores may omit schedule
++        else if(type=="checking")Progress(15);
++        else if(type=="external")Progress(10);
++    }
++    internal string Poll(){
++        long current=now();
++        if(lease!=0){
++            // A suspended supervisor has no evidence the child could run.
++            if(current-lastPoll>8){lease=current+16;confirming=false;}
++            lastPoll=current;
++            if(current>=lease){
++                if(confirming)return "stalled";
++                confirming=true;lease=current+4;return "suspect";
++            }
++        }else lastPoll=current;
++        if(current<deadline)return null;
++        if(probing)return "restart";
++        probing=true;deadline=now()+confirm;return "check";
++    }
++}
+ internal sealed class AuthEngine : IDisposable {
+     readonly Journal history; volatile bool check; int failures; string bound="";
+     readonly object gate=new object();readonly List<string> logs=new List<string>();
+     readonly bool machine;readonly string corePath;
+     volatile bool quit,desired,restart;Process process;StreamWriter input;Thread worker;Settings sessionSettings,activeSettings;readonly IntPtr job;
+     string state="idle",message="尚未连接",network="";
+-    internal AuthEngine(bool serviceMode,string testDirectory=null) {
++    readonly Func<long> clock;
++    readonly Func<Adapter,string> readWan;
++    internal AuthEngine(bool serviceMode,string testDirectory=null,Func<Adapter,string> readWan=null,Func<long> clock=null) {
++        this.clock=clock??(()=>Stopwatch.GetTimestamp()/Stopwatch.Frequency);
++        this.readWan=readWan??Router.Read;
+         machine=serviceMode;history=new Journal(machine,testDirectory);
+         job=ChildJob.Create();
+         corePath=serviceMode?Path.Combine(App.Bin,"campus-core.exe"):App.ExtractCore(Path.Combine(Path.GetTempPath(),"CampusLink-v2",Assembly.GetExecutingAssembly().ManifestModule.ModuleVersionId.ToString()));
+     }
+     internal void Start() {desired=machine&&Store.Read(true).Automatic;worker=new Thread(Loop){IsBackground=true};worker.Start();}
+-    internal void Connect(Settings settings=null){lock(gate){bool wasDesired=desired;bool changed=settings!=null&&(activeSettings==null||settings.User!=activeSettings.User||settings.Password!=activeSettings.Password||settings.Network!=activeSettings.Network||settings.Portal!=activeSettings.Portal||settings.AutoPortalIP!=activeSettings.AutoPortalIP||settings.Smart!=activeSettings.Smart);if(settings!=null)sessionSettings=new JavaScriptSerializer().Deserialize<Settings>(new JavaScriptSerializer().Serialize(settings));desired=true;failures=0;check=true;if(process!=null&&(!wasDesired||changed))restart=true;}}
+-    internal void Check(){lock(gate){if(desired)check=true;}}
+-    internal void Disconnect(){lock(gate){desired=false;check=false;SignalStop();Set("idle","已断开");}}
+-    internal Snapshot Read(){lock(gate)return new Snapshot {Version="2.1.1",Since=history.Since,Heartbeat=history.Beat,Drops=history.Today(false),Recoveries=history.Today(true),Running=process!=null,Desired=desired,Installed=machine,State=state,Message=message,Network=network,Logs=logs.ToArray()};}
++    int revision;
++    long requests,starts,restarts,discarded,loginAttempts;
++    bool launched;
++    internal void Connect(Settings settings=null){
++        lock(gate){
++            requests++;
++            bool wasDesired=desired;
++            var prior=sessionSettings??activeSettings;
++            bool changed=settings!=null&&(prior==null||settings.User!=prior.User||settings.Password!=prior.Password||settings.Network!=prior.Network||settings.Portal!=prior.Portal||settings.AutoPortalIP!=prior.AutoPortalIP||settings.Smart!=prior.Smart);
++            if(settings!=null)sessionSettings=settings.Copy();
++            if(changed||!wasDesired){revision++;launched=false;}
++            desired=true;failures=0;check=true;
++            if(process!=null&&(!wasDesired||changed))restart=true;
++            Monitor.PulseAll(gate);
++        }
++    }
++    internal void Check(){lock(gate){if(desired){check=true;Monitor.PulseAll(gate);}}}
++    internal void Disconnect(){lock(gate){revision++;desired=false;check=false;Monitor.PulseAll(gate);SignalStop();Set("idle","已断开");}}
++    internal Snapshot Read(){lock(gate)return new Snapshot {Requests=requests,CoreStarts=starts,Restarts=restarts,DiscardedStarts=discarded,LoginAttempts=loginAttempts,Version="2.1.1",Since=history.Since,Heartbeat=history.Beat,Drops=history.Today(false),Recoveries=history.Today(true),Running=process!=null,Desired=desired,Installed=machine,State=state,Message=message,Network=network,Logs=logs.ToArray()};}
+     void Set(string kind,string text){lock(gate){if(!desired&&kind!="idle"&&kind!="rejected")return;history.Event(kind);state=kind;message=text;if(logs.Count==0||!logs[logs.Count-1].EndsWith(text)){logs.Add(DateTime.Now.ToString("HH:mm:ss")+"  "+text);if(logs.Count>120)logs.RemoveAt(0);}}}
+     void SignalStop(){lock(gate){try{if(input!=null)input.WriteLine("{\"action\":\"stop\"}");}catch{}}}
+     void Loop() {
+         while(!quit) {
+-            if(!desired){Thread.Sleep(500);continue;}check=false;
+-            Settings s;Adapter adapter;
+-            try{lock(gate)s=sessionSettings;s=s??Store.Read(machine);adapter=Adapter.Pick(s);}catch{Set("error","读取本机配置失败");Pause(10);continue;}
+-            if(s.User.Length==0||s.Password.Length==0){desired=false;Set("idle","请先保存账号和密码");continue;}
++            Settings s;Adapter adapter;int attempt;
++            lock(gate){
++                while(!desired&&!quit)Monitor.Wait(gate);
++                if(quit)return;
++                attempt=revision;s=sessionSettings;restart=false;check=false;
++            }
++            try{s=s??Store.Read(machine);adapter=Adapter.Pick(s);}
++            catch{lock(gate){if(attempt!=revision)continue;Set("error","读取本机配置失败");}Pause(10);continue;}
++            lock(gate){
++                if(attempt!=revision||quit){discarded++;continue;}
++                if(string.IsNullOrEmpty(s.User)||string.IsNullOrEmpty(s.Password)){desired=false;Set("idle","请先保存账号和密码");continue;}
++            }
+             if(adapter==null){Set("waiting","等待校园网网卡就绪…");Pause(2);continue;}
+-            restart=false;check=false;bound=adapter.Name+"|"+adapter.IP;bool loginRejected=false;
++            bound=adapter.Binding;bool loginRejected=false;
+             Process p=null;
+             try {
+                 Set("connecting","正在连接校园网…");lock(gate)network=adapter.Name;
+                 bool autoRoute=Router.Enabled(s);
+-                string wan=autoRoute?Router.Read(adapter):"";
++                string wan=autoRoute?readWan(adapter):"";
+                 var monitor=new WanMonitor();var refresh=Stopwatch.StartNew();
+                 if(autoRoute)Set("connecting",wan!=""?"已识别路由器，正在连接…":"正在确认连接方式…");
++                var progress=new ProgressDeadline(clock);
++                bool stalled=false,localWarning=false;
+                 p=new Process {StartInfo=new ProcessStartInfo(corePath) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8}};
+-                p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(e.Data==null)return;try{lock(gate){if(!desired||quit||restart)return;
++                p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(e.Data==null)return;try{lock(gate){if(!desired||quit||restart||process!=p||attempt!=revision)return;
+                     var item=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(e.Data);string type=item["type"],text=item["message"];
++                    if(type=="login_attempt"){loginAttempts++;return;}
++                    if(type=="idle"||type=="busy"){
++                        if(progress.ObserveLoop(type,text)&&localWarning){
++                            localWarning=false;
++                            if(state=="checking")Set("online","已连接校园网");
++                        }
++                        return;
++                    }
++                    progress.Observe(type,text);
+                     if(type=="online"||type=="heartbeat"){
+                         failures=0;if(type=="heartbeat")history.Beat=DateTime.UtcNow.Ticks;
+                         if(type=="online")history.Remember(s);
+@@ -185,38 +306,61 @@ internal sealed class AuthEngine : IDisposable {
+                     else if(type=="checking")Set("checking",text);
+                     else if(type=="reconnecting")Set("waiting",text);
+                     else if(type=="error"){Set("error",text);}
+-                    else if(type=="status"&&Read().State!="online")Set("connecting",text);
++                    else if(type=="status"&&state!="online")Set("connecting",text);
+                 }}catch{}};
+-                p.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){lock(gate){if(e.Data!=null&&desired&&!quit&&!restart)Set("error","认证模块异常，稍后重试");}};
++                p.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){lock(gate){if(process==p&&attempt==revision&&e.Data!=null&&desired&&!quit&&!restart)Set("error","认证模块异常，稍后重试");}};
+                 lock(gate){
+-                    if(!desired||quit)continue;
++                    if(!desired||quit||attempt!=revision){discarded++;continue;}
+                     p.Start();ChildJob.Assign(job,p.Handle);
+-                    process=p;activeSettings=s;input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false),1024,true){AutoFlush=true};
++                    starts++;if(launched)restarts++;launched=true;
++                    process=p;activeSettings=s;input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false),1024,false){AutoFlush=true};
+                     input.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string,object>{{"action","start"},{"user",s.User},{"password",s.Password},{"interface",adapter.Name},{"dns",adapter.DNS},{"portal",Router.Entry(s,wan)},{"autoPortalIP",s.AutoPortalIP||s.Smart},{"direct",!s.AutoPortalIP}}));}
+                 p.BeginOutputReadLine();p.BeginErrorReadLine();
+                 int polls=0;
+                 while(!p.WaitForExit(500)){
++                    lock(gate){
++                        if(desired&&!quit&&!restart&&!loginRejected&&attempt==revision){
++                            var action=progress.Poll();
++                            if(action=="suspect"&&state=="online"){
++                                localWarning=true;Set("checking","正在确认本地认证模块响应");
++                            }
++                            if(action=="stalled"){
++                                stalled=true;restart=true;Set("waiting","本地认证模块停止响应，正在恢复");
++                            }
++                            if(action=="check"){check=true;Set("checking","认证模块响应超时，正在复查");}
++                            if(action=="restart"){restart=true;Set("waiting","复查超时，正在重启认证模块");}
++                        }
++                    }
+                     if(desired&&!quit&&!restart&&(check||++polls>=10)){
+                         bool force=check;check=false;polls=0;
+                         var current=Adapter.Pick(s);
+-                        if(current==null||current.Name+"|"+current.IP!=bound) restart=true;
++                        if(current==null||current.Binding!=bound) restart=true;
+                         else if(force)lock(gate){if(desired)input.WriteLine("{\"action\":\"check\"}");}
+                     }
+                     if(autoRoute&&!quit&&desired&&!restart&&refresh.Elapsed.TotalSeconds>=60){
+-                        string fresh=Router.Read(adapter);
++                        string fresh=readWan(adapter);
+                         if(fresh!=""&&fresh!=wan){
+                             monitor.Changed(wan,fresh);Thread.Sleep(1000);
+-                            if(desired&&!quit&&monitor.Changed(wan,Router.Read(adapter)))restart=true;
++                            if(desired&&!quit&&monitor.Changed(wan,readWan(adapter)))restart=true;
+                         }
+                         refresh.Restart();
+                     }
+-                    if(quit||!desired||restart){SignalStop();if(!p.WaitForExit(25000))p.Kill();break;}}
++                    if(quit||!desired||restart){SignalStop();if(!p.WaitForExit(stalled?4000:25000))p.Kill();break;}}
+                 p.WaitForExit();
+             }catch{lock(gate)if(desired&&!quit)Set("error","连接暂不可用，正在等待网络恢复");}
+-            finally {lock(gate){try{if(p!=null&&!p.HasExited)p.Kill();}catch{}process=null;input=null;}if(p!=null)p.Dispose();}
++            finally {
++                StreamWriter writer;
++                lock(gate){
++                    writer=input;process=null;input=null;activeSettings=null;
++                }
++                try{if(p!=null&&!p.HasExited)p.Kill();}catch{}
++                try{if(writer!=null)writer.Dispose();}catch(IOException){}
++                if(p!=null)p.Dispose();
++            }
+             int delay=0;
+             lock(gate){
+-                if(loginRejected&&desired&&!restart){desired=false;Set("rejected","登录被拒绝，请检查账号、出口地址和旧会话");}
++                if(attempt!=revision)continue;
++                if(loginRejected&&desired){desired=false;Set("rejected","登录被拒绝，请检查账号、出口地址和旧会话");}
+                 if(desired&&!quit){
+                     delay=restart?1:RetryDelay(failures); failures=Math.Min(4,failures+1);
+                     Set("waiting",(state=="error"?message:"连接中断")+" · "+delay+" 秒后重试");
+@@ -225,14 +369,14 @@ internal sealed class AuthEngine : IDisposable {
+             if(delay>0){
+                 for(int i=0;i<delay&&!quit&&desired&&!check;i++){
+                     Pause(1);
+-                    if(i%3==2)try{var fresh=Adapter.Pick(s);if(fresh==null||fresh.Name+"|"+fresh.IP!=bound)break;}catch{}
++                    if(i%3==2)try{var fresh=Adapter.Pick(s);if(fresh==null||fresh.Binding!=bound)break;}catch{}
+                 }
+             }
+         }
+     }
+     internal static int RetryDelay(int index){return new[]{5,15,30,60,300}[Math.Min(4,index)];}
+-    void Pause(int seconds){for(int i=0;i<seconds*10&&!quit&&desired&&!check;i++)Thread.Sleep(100);}
+-    public void Dispose(){quit=true;desired=false;SignalStop();if(worker!=null&&!worker.Join(30000)){lock(gate){try{if(process!=null)process.Kill();}catch{}}}ChildJob.Close(job);}
++    void Pause(int seconds){lock(gate){if(!quit&&desired&&!check)Monitor.Wait(gate,seconds*1000);}}
++    public void Dispose(){lock(gate){quit=true;desired=false;sessionSettings=null;Monitor.PulseAll(gate);SignalStop();}if(worker!=null&&!worker.Join(30000)){lock(gate){try{if(process!=null)process.Kill();}catch{}}}ChildJob.Close(job);}
+ }
+ 
+ internal sealed class CampusService : ServiceBase {
+diff --git a/source/EsurfingGo/client.go b/source/EsurfingGo/client.go
+index 10a4309..5c90beb 100644
+--- a/source/EsurfingGo/client.go
++++ b/source/EsurfingGo/client.go
+@@ -19,7 +19,9 @@ func xmlEscape(s string) string {
+ 
+ // Client manages the authentication lifecycle.
+ type Client struct {
++	progressID        uint64
+ 	wake              chan struct{}
++	stop              <-chan struct{}
+ 	options           Options
+ 	states            *States
+ 	session           *Session
+@@ -102,9 +104,10 @@ func (c *Client) Run() {
+ 					report("checking", "校园网暂未响应，15 秒后再次确认。")
+ 				} else {
+ 					report("heartbeat", "心跳成功，连接保持中。")
++					report("schedule", strconv.Itoa(configuredHeartbeatSeconds(c.keepRetry)))
+ 				}
+ 			}
+-			c.pause(time.Second)
++			c.pause(time.Until(c.nextHeartbeat))
+ 			continue
+ 		}
+ 
+@@ -114,9 +117,10 @@ func (c *Client) Run() {
+ 
+ 		switch status.Status {
+ 		case network.StatusSuccess:
+-			if !c.states.IsLogged() && c.statusChanged {
++			if !c.states.IsLogged() {
+ 				report("external", "当前网络已联网，但尚未由本客户端认证。")
+ 			}
++			report("schedule", "10")
+ 			c.pause(10 * time.Second)
+ 
+ 		case network.StatusRequireAuthorization:
+@@ -155,16 +159,39 @@ func (c *Client) Run() {
+ 	}
+ }
+ 
++// Only the session loop emits progress. Never infer HTTP health from a timer.
++func (c *Client) progress(kind string) {
++	c.progressID++
++	report(kind, strconv.FormatUint(c.progressID, 10))
++}
++
+ func (c *Client) pause(d time.Duration) {
+-	deadline := time.Now().Add(d)
+-	for c.states.IsRunning() && time.Now().Before(deadline) {
++	if d <= 0 || !c.states.IsRunning() {
++		return
++	}
++	timer := time.NewTimer(d)
++	defer timer.Stop()
++	var pulse <-chan time.Time
++	if c.states.IsLogged() {
++		tick := time.NewTicker(6 * time.Second)
++		defer tick.Stop()
++		pulse = tick.C
++		c.progress("idle")
++		defer c.progress("busy")
++	}
++	for {
+ 		select {
++		case <-c.stop:
++			return
+ 		case <-c.wake:
+ 			if c.states.IsLogged() {
+ 				c.nextHeartbeat = time.Time{}
+ 			}
+ 			return
+-		case <-time.After(100 * time.Millisecond):
++		case <-timer.C:
++			return
++		case <-pulse:
++			c.progress("idle")
+ 		}
+ 	}
+ }
+@@ -221,6 +248,7 @@ func (c *Client) authorization() {
+ 	c.recordHeartbeat(time.Now(), nil)
+ 	c.states.SetLogged(true)
+ 	report("online", "认证成功，正在维持校园网连接。")
++	report("schedule", strconv.Itoa(configuredHeartbeatSeconds(c.keepRetry)))
+ 	if seconds, err := strconv.Atoi(c.keepRetry); err == nil {
+ 		report("status", fmt.Sprintf("服务器要求每 %d 秒发送心跳。", seconds))
+ 	}
+@@ -356,6 +384,7 @@ func (c *Client) login(code string) error {
+ 		return fmt.Errorf("encrypt login payload: %w", err)
+ 	}
+ 
++	report("login_attempt", "1")
+ 	data, err := network.Post(c.httpClient, c.states.GetAuthURL(), encrypted, c.states, nil)
+ 	if err != nil {
+ 		return err
+diff --git a/source/EsurfingGo/network/client.go b/source/EsurfingGo/network/client.go
+index d38a5af..cf42fff 100644
+--- a/source/EsurfingGo/network/client.go
++++ b/source/EsurfingGo/network/client.go
+@@ -47,6 +47,26 @@ func (r *redirectInterceptor) RoundTrip(req *http.Request) (*http.Response, erro
+ 	for isRedirect(resp.StatusCode) && redirectCount < r.maxRedir {
+ 		redirectCount++
+ 
++		location := resp.Header.Get("Location")
++		if location == "" {
++			break
++		}
++
++		nextURL, err := req.URL.Parse(location)
++		if err != nil {
++			resp.Body.Close()
++			return nil, err
++		}
++
++		// Never replay a sensitive request to a different authority.
++		sensitive := req.Method != http.MethodGet || req.Body != nil ||
++			req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != ""
++		if nextURL.User != nil || (req.URL.Scheme == "https" && nextURL.Scheme != "https") ||
++			(sensitive && (req.URL.Scheme != nextURL.Scheme || req.URL.Host != nextURL.Host)) {
++			resp.Body.Close()
++			return nil, fmt.Errorf("untrusted redirect blocked")
++		}
++
+ 		// Extract routing headers (check both CDC-* and plain variants)
+ 		area := getCDCHeader(resp, "Area")
+ 		if area != "" {
+@@ -61,17 +81,6 @@ func (r *redirectInterceptor) RoundTrip(req *http.Request) (*http.Response, erro
+ 			r.state.SetDomain(domain)
+ 		}
+ 
+-		location := resp.Header.Get("Location")
+-		if location == "" {
+-			break
+-		}
+-
+-		nextURL, err := req.URL.Parse(location)
+-		if err != nil {
+-			resp.Body.Close()
+-			return nil, err
+-		}
+-
+ 		// Close old response body
+ 		resp.Body.Close()
+ 
+diff --git a/source/Mobile.cs b/source/Mobile.cs
+index 9678540..e2359b5 100644
+--- a/source/Mobile.cs
++++ b/source/Mobile.cs
+@@ -48,26 +48,23 @@ internal sealed partial class MainWindow:Window {
+     class Uniform:System.Windows.Controls.Primitives.UniformGrid{public Uniform(){Rows=1;}}
+     static Brush Paint(string hex){return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));}
+     static Thickness Gap(double y=8){return new Thickness(0,y,0,0);}
+-    static BitmapSource ReadPhoto(string name){
++    static BitmapSource ReadPhoto(string name,int previewWidth=0){
+         bool builtin=new[]{"lake.jpg","forest.jpg","beach.jpg","Mark.png"}.Contains(name);
+         if(!builtin&&(name.StartsWith(@"\\")||!Path.IsPathRooted(name)||new DriveInfo(Path.GetPathRoot(name)).DriveType==DriveType.Network))throw new IOException();
+         using(var stream=builtin?Assembly.GetExecutingAssembly().GetManifestResourceStream(name):File.OpenRead(name)){
+             var bmp=new BitmapImage();bmp.BeginInit();bmp.CacheOption=BitmapCacheOption.OnLoad;bmp.StreamSource=stream;
+-            if(!builtin)bmp.DecodePixelWidth=1280;
++            if(previewWidth>0)bmp.DecodePixelWidth=previewWidth;
++            else if(!builtin)bmp.DecodePixelWidth=1280;
+             bmp.EndInit();bmp.Freeze();return bmp;
+         }
+     }
+     void LoadPhoto(string name){
+         var next=ReadPhoto(name);
+         var cropped=new CroppedBitmap(next,new Int32Rect(Math.Max(0,(next.PixelWidth-(int)(next.PixelHeight*.626))/2),0,Math.Min(next.PixelWidth,Math.Max(1,(int)(next.PixelHeight*.626))),next.PixelHeight));
+-        var scaled=new TransformedBitmap(cropped,new ScaleTransform(128.0/cropped.PixelWidth,128.0/cropped.PixelHeight));
++        var scaled=new TransformedBitmap(cropped,new ScaleTransform((double)SampleSize/cropped.PixelWidth,(double)SampleSize/cropped.PixelHeight));
+         var pixels=new FormatConvertedBitmap(scaled,PixelFormats.Bgra32,null,0);
+-        var bytes=new byte[128*128*4];pixels.CopyPixels(bytes,512,0);
+-        using(var bmp=new D.Bitmap(128,128)){
+-            var buf=bmp.LockBits(new D.Rectangle(0,0,128,128),D.Imaging.ImageLockMode.WriteOnly,D.Imaging.PixelFormat.Format32bppArgb);
+-            System.Runtime.InteropServices.Marshal.Copy(bytes,0,buf.Scan0,bytes.Length);bmp.UnlockBits(buf);
+-            var c=Accent(bmp);sample=Color.FromRgb(c.R,c.G,c.B);
+-        }
++        var bytes=new byte[SampleSize*SampleSize*4];pixels.CopyPixels(bytes,SampleSize*4,0);
++        var c=Accent(bytes);sample=Color.FromRgb(c.R,c.G,c.B);
+         photo=name;image=next;Backdrop();
+     }
+     bool Moon {get{return photo=="lake.jpg"&&!follow&&custom=="#6653DC"&&dark;}}
+@@ -278,8 +275,9 @@ internal sealed partial class MainWindow:Window {
+             DockPanel.SetDock(eye,Dock.Right);g.Children.Add(eye);
+             var text=T("",14,ink);text.Visibility=Visibility.Collapsed;text.TextWrapping=TextWrapping.NoWrap;text.TextTrimming=TextTrimming.CharacterEllipsis;
+             Action conceal=()=>{text.Text="";text.Visibility=Visibility.Collapsed;pw.Visibility=Visibility.Visible;};
+-            eye.PreviewMouseLeftButtonDown+=(o,e)=>{eye.CaptureMouse();text.Text=pw.Password;pw.Visibility=Visibility.Collapsed;text.Visibility=Visibility.Visible;e.Handled=true;};
++            eye.PreviewMouseLeftButtonDown+=(o,e)=>{if(!eye.CaptureMouse())return;text.Text=pw.Password;pw.Visibility=Visibility.Collapsed;text.Visibility=Visibility.Visible;e.Handled=true;};
+             eye.PreviewMouseLeftButtonUp+=(o,e)=>{eye.ReleaseMouseCapture();conceal();e.Handled=true;};
++            eye.IsVisibleChanged+=delegate{if(!eye.IsVisible)conceal();};
+             eye.LostMouseCapture+=delegate{conceal();};eye.MouseLeave+=delegate{conceal();};
+             g.Children.Add(text);
+         }
+@@ -316,7 +314,7 @@ internal sealed partial class MainWindow:Window {
+         fields.Children.Add(new Border{Height=4,Width=42,CornerRadius=new CornerRadius(2),Background=soft});
+         var header=new DockPanel{Margin=Gap(12)};var close=B(Glyph("\uE711",ink,14),CloseDrawer,soft,32,16);close.Width=32;DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);header.Children.Add(T("账号管理",20,ink,true));fields.Children.Add(header);
+         if(confirmForget){
+-            fields.Children.Add(T("清除保存的账号和密码，同时关闭开机自动连接。当前连接不会中断。",14,ink));
++            fields.Children.Add(T("清除当前配置和个人目录中该账号的凭据，关闭开机自动连接。当前连接不会中断。",14,ink));
+             var yes=B(T("确认忘记账号",15,Brushes.White,true,true),()=>Commit(true),Paint("#AB365D"));yes.Margin=Gap(18);fields.Children.Add(yes);
+             fields.Children.Add(B(T("取消",14,ink,false,true),()=>{confirmForget=false;DrawAccount();}));return;
+         }
+@@ -332,8 +330,11 @@ internal sealed partial class MainWindow:Window {
+         if(!forget&&(editUser.Text.Trim()==""||editPass.Password=="")){Notify("请输入账号和密码");return;}
+         var s=Clone(cfg);s.User=forget?"":editUser.Text.Trim();s.Password=forget?"":editPass.Password;
+         s.Remember=!forget&&editRemember;s.Automatic&=s.Remember;s.OwnerSid=System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+-        Store.Save(s);cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;
+-        CloseDrawer();Go(page);Notify(forget?"已忘记账号":"已保存，下次连接生效");
++        bool complete=true;
++        try{if(forget)complete=Store.Forget(s,cfg.User);else Store.Save(s);}
++        catch{Notify(forget?"未能完整清除，请检查配置文件权限":"账号保存失败");return;}
++        cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;
++        CloseDrawer();Go(page);Notify(!complete?"主配置已清除，个人旧配置无法清理":forget?"已忘记账号":"已保存，下次连接生效");
+     }
+     readonly Grid guide=new Grid{IsHitTestVisible=false};
+     readonly Grid editing=new Grid();
+@@ -420,13 +421,14 @@ internal sealed partial class MainWindow:Window {
+         DockPanel.SetDock(settings,Dock.Right);line.Children.Add(settings);line.Children.Add(T("Lunagi",18,ink,true));p.Children.Add(line);
+         var st=T(snap.State=="online"?"已连接":snap.Message,15,highlight,true);st.Margin=Gap(12);p.Children.Add(st);
+         var info=T(Mask(cfg.User),13,muted);info.Margin=Gap(6);p.Children.Add(info);
++        bool connect=!snap.Desired;
+         var pair=new Uniform{Margin=Gap(14)};pair.Children.Add(B(T("打开主页",14,ink,true,true),()=>{show();Go("连接");},soft));
+-        pair.Children.Add(B(T(snap.Desired?"断开":"连接",14,Brushes.White,true,true),()=>{quick.IsOpen=false;if(!snap.Desired&&cfg.Password==""){Open();Go("连接");}else Command(!snap.Desired);},accent));p.Children.Add(pair);
++        pair.Children.Add(B(T(connect?"连接":"断开",14,Brushes.White,true,true),()=>{quick.IsOpen=false;if(connect==snap.Desired)return;if(connect&&cfg.Password==""){Open();Go("连接");}else Command(connect);},accent));p.Children.Add(pair);
+         p.Children.Add(B(T("退出界面",13,muted,false,true),()=>{quick.IsOpen=false;quit=true;Close();}));
+         quick.Child=new Border{Padding=new Thickness(16,14,16,4),CornerRadius=new CornerRadius(18),Background=dark?Paint("#142033"):Brushes.White,BorderBrush=soft,BorderThickness=new Thickness(1),Child=p};
+         quick.IsOpen=true;
+     }
+-    static Settings Clone(Settings s){return App.Json.Deserialize<Settings>(App.Json.Serialize(s));}
++    static Settings Clone(Settings s){return s.Copy();}
+ 
+     int mode;
+     string adapter,wan,entry;
+@@ -548,7 +550,7 @@ internal sealed partial class MainWindow:Window {
+         Choices(new[]{"晨汐","月澜","暮樱"},photo=="lake.jpg"&&!follow?Array.IndexOf(new[]{"#00816F","#6653DC","#CA2964"},custom):-1,i=>{Preset(i);Look();});
+         var pics=new Uniform();
+         foreach(string item in new[]{"lake.jpg","forest.jpg","beach.jpg"}){
+-            string name=item;var thumb=new Border{CornerRadius=new CornerRadius(12),Background=new ImageBrush(ReadPhoto(name)){Stretch=Stretch.UniformToFill},BorderThickness=new Thickness(3),BorderBrush=name==photo?highlight:Brushes.Transparent,Height=66};
++            string name=item;var thumb=new Border{CornerRadius=new CornerRadius(12),Background=new ImageBrush(ReadPhoto(name,320)){Stretch=Stretch.UniformToFill},BorderThickness=new Thickness(3),BorderBrush=name==photo?highlight:Brushes.Transparent,Height=66};
+             var b=B(thumb,()=>{Pick(name);},null,70);b.Margin=new Thickness(2,0,2,0);b.ToolTip=name=="lake.jpg"?"山湖":name=="forest.jpg"?"雾林":"海岸";pics.Children.Add(b);
+         }
+         Add(pics);
+@@ -557,7 +559,7 @@ internal sealed partial class MainWindow:Window {
+         var history=new Uniform();
+         foreach(var item in recent.Where(a=>Path.IsPathRooted(a.file)&&File.Exists(a.file)).Take(6)){
+             var file=item.file;
+-            try{var pic=ReadPhoto(file);var tile=new Border{Height=42,CornerRadius=new CornerRadius(9),Background=new ImageBrush(pic){Stretch=Stretch.UniformToFill}};var b=B(tile,()=>Pick(file),null,44);b.Margin=new Thickness(2);history.Children.Add(b);}catch{}
++            try{var pic=ReadPhoto(file,240);var tile=new Border{Height=42,CornerRadius=new CornerRadius(9),Background=new ImageBrush(pic){Stretch=Stretch.UniformToFill}};var b=B(tile,()=>Pick(file),null,44);b.Margin=new Thickness(2);history.Children.Add(b);}catch{}
+         }
+         if(history.Children.Count>0){history.Columns=6;Add(history);}
+         Choices(new[]{"浅色","深色","跟随系统"},theme=="系统"?2:theme=="深色"?1:0,i=>{theme=new[]{"浅色","深色","系统"}[i];Look();});
+@@ -685,11 +687,13 @@ internal sealed partial class MainWindow:Window {
+             if(next.State=="rejected"){pass.Clear();user.Text=cfg.User;}
+         }
+         bool restored=next.State=="online"&&snap.State!="online"&&snap.Desired;
++        bool desiredChanged=snap.Desired!=next.Desired;
++        if(changed)quick.IsOpen=false;
+         snap=next;
+-        if(changed&&page=="连接"&&!editing.IsVisible)Go("连接",true);RefreshTime();
++        if(changed&&page=="连接"&&!editing.IsVisible)Go("连接",true);if(demo||IsVisible)RefreshTime();
+         if(restored||beat)Ripple();if(restored)Notify("已连接校园网");
+         if(tray==null)return;
+-        if(lastState!=snap.State){
++        if(lastState!=snap.State||desiredChanged){
+             lastState=snap.State;
+             tray.Text="Lunagi · "+(snap.State=="online"?"在线":snap.Desired?"连接中":"未连接");
+             using(var bmp=new D.Bitmap(32,32))using(var g=D.Graphics.FromImage(bmp)){
+@@ -784,6 +788,10 @@ internal sealed partial class MainWindow:Window {
+         SystemEvents.PowerModeChanged+=Power;SystemEvents.UserPreferenceChanged+=Personal;
+         Closing+=(s,e)=>{if(!quit){e.Cancel=true;Hide();}};
+         Closed+=delegate{tick.Stop();hide.Stop();delay.Stop();quick.IsOpen=false;SystemEvents.PowerModeChanged-=Power;SystemEvents.UserPreferenceChanged-=Personal;tray.Dispose();if(badge!=null)badge.Dispose();appIcon.Dispose();if(local!=null)local.Dispose();};
++        IsVisibleChanged+=async delegate{
++            tick.Interval=TimeSpan.FromSeconds(IsVisible?1:3);
++            if(IsVisible&&tick.IsEnabled){RefreshTime();await Poll();}
++        };
+         tick.Tick+=async delegate{await Poll();};
+         Loaded+=async delegate{await Poll();tick.Start();if(incoming!=null||(!installed&&cfg.Automatic&&cfg.User!=""))Command(true);if(installed&&snap.Version!=""&&snap.Version!="2.1.1")Notify("后台可更新，请前往设置 → 关于 → 后台服务");};
+     }
+diff --git a/source/Palette.cs b/source/Palette.cs
+index 312774b..58cdb1c 100644
+--- a/source/Palette.cs
++++ b/source/Palette.cs
+@@ -1,9 +1,6 @@
+ using System;
+ using System.Linq;
+ using System.Drawing;
+-using System.Drawing.Drawing2D;
+-using System.Windows.Forms;
+-using System.Reflection;
+ internal sealed partial class MainWindow {
+     static double Channel(int v){
+         double x=v/255.0;
+@@ -15,15 +12,17 @@ internal sealed partial class MainWindow {
+     static Color Mix(Color a,Color b,double t){
+         return Color.FromArgb((int)Math.Round(a.R*(1-t)+b.R*t),(int)Math.Round(a.G*(1-t)+b.G*t),(int)Math.Round(a.B*(1-t)+b.B*t));
+     }
+-    static Color Accent(Bitmap image){
++    const int SampleSize=128;
++    static Color Accent(byte[] bgra){
+         // Vote for hue families using chroma. Ignore highlights and shadows.
+         var votes=new double[36];var count=0;
+-        for(int y=3;y<image.Height;y+=6)for(int x=3;x<image.Width;x+=6){
+-            var p=image.GetPixel(x,y);
++        for(int y=3;y<SampleSize;y+=6)for(int x=3;x<SampleSize;x+=6){
++            int i=(y*SampleSize+x)*4;
++            var p=Color.FromArgb(bgra[i+2],bgra[i+1],bgra[i]);
+             int spread=Math.Max(p.R,Math.Max(p.B,p.G))-Math.Min(p.R,Math.Min(p.B,p.G));
+             if(spread<18||p.GetBrightness()<.12||p.GetBrightness()>.91)continue;
+             int h=(int)((p.GetHue()+5)/10)%36;
+-            double weight=Math.Pow(spread/100.0,1.6)*(y<image.Height*.43?1:4);
++            double weight=Math.Pow(spread/100.0,1.6)*(y<SampleSize*.43?1:4);
+             votes[h]+=weight;votes[(h+35)%36]+=.55*weight;votes[(h+1)%36]+=.55*weight;count++;
+         }
+         if(count<40)return Color.FromArgb(0,107,108);
