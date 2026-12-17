@@ -1,0 +1,34 @@
+{
+  "baseline": {
+    "ByFile": {
+      "admission.go": 90,
+      "client.go": 104,
+      "engine.go": 846,
+      "exit_monitor.go": 51,
+      "link.go": 215,
+      "main.go": 47,
+      "network/connectivity.go": 9,
+      "network/hedge.go": 43,
+      "network/legacy_http.go": 11,
+      "network/portal.go": 120,
+      "service_windows.go": 131
+    },
+    "Total": 1667
+  },
+  "candidate": {
+    "ByFile": {
+      "admission.go": 90,
+      "client.go": 104,
+      "engine.go": 854,
+      "exit_monitor.go": 51,
+      "link.go": 215,
+      "main.go": 47,
+      "network/connectivity.go": 9,
+      "network/hedge.go": 43,
+      "network/legacy_http.go": 11,
+      "network/portal.go": 120,
+      "service_windows.go": 131
+    },
+    "Total": 1675
+  }
+}

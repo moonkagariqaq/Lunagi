@@ -1,0 +1,28 @@
+core coldboot14-candidate/source/EsurfingGo
+=== RUN   TestShortPolicyReplay
+=== RUN   TestShortPolicyReplay/external-public
+    comparison_clock_test.go:11: owned_after=false heartbeat_attempts=0 subsequent_egress_rounds=11 new_login_calls=0 state=external
+=== RUN   TestShortPolicyReplay/owned-one-transient
+    comparison_clock_test.go:11: owned_after=true heartbeat_attempts=6 subsequent_egress_rounds=9 new_login_calls=0 state=online
+=== RUN   TestShortPolicyReplay/owned-healthy
+    comparison_clock_test.go:11: owned_after=true heartbeat_attempts=5 subsequent_egress_rounds=9 new_login_calls=0 state=online
+--- PASS: TestShortPolicyReplay (0.00s)
+    --- PASS: TestShortPolicyReplay/external-public (0.00s)
+    --- PASS: TestShortPolicyReplay/owned-one-transient (0.00s)
+    --- PASS: TestShortPolicyReplay/owned-healthy (0.00s)
+PASS
+ok  	esurfing	1.017s
+core lunagi-net-guard/source/EsurfingGo
+=== RUN   TestShortPolicyReplay
+=== RUN   TestShortPolicyReplay/external-public
+    comparison_clock_test.go:11: owned_after=false heartbeat_attempts=0 subsequent_egress_rounds=11 new_login_calls=0 state=external
+=== RUN   TestShortPolicyReplay/owned-one-transient
+    comparison_clock_test.go:11: owned_after=true heartbeat_attempts=6 subsequent_egress_rounds=9 new_login_calls=0 state=online
+=== RUN   TestShortPolicyReplay/owned-healthy
+    comparison_clock_test.go:11: owned_after=true heartbeat_attempts=5 subsequent_egress_rounds=9 new_login_calls=0 state=online
+--- PASS: TestShortPolicyReplay (0.00s)
+    --- PASS: TestShortPolicyReplay/external-public (0.00s)
+    --- PASS: TestShortPolicyReplay/owned-one-transient (0.00s)
+    --- PASS: TestShortPolicyReplay/owned-healthy (0.00s)
+PASS
+ok  	esurfing	1.016s
