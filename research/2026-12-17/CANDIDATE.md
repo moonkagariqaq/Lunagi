@@ -1,13 +1,16 @@
 # Lunagi research snapshot · 2026-12-17
 
-This branch records the latest complete source archive currently available in the project workspace. It is a research candidate, not a production release.
+This branch contains the Lean 3 candidate's source snapshot and research record. It is a research candidate, not a production release.
 
 ## Candidate
 
 - Archive: `Lunagi-Lean3-Windows-x64-阶段候选.zip`
 - Archive SHA-256: `04016fddf0215cb783067470c63a00fb3338d05364a26bf90caa8618f5161bc9`
 - Archive size: 7,523,169 bytes
-- Contents: 168 entries, including source, tests, validation fixtures, licenses, README and a Windows x64 executable.
+- Archive contents: 168 entries.
+- GitHub source import: **167 of 168 entries imported** under [lean3/](lean3/), including application source, Go tests, WPF tests, validation scripts and results, licenses, documentation, and image/icon assets.
+- Binary exclusion: `build/Lunagi.exe` (11,754,496 bytes) is not included in the Git tree. No executable release asset was uploaded.
+- All 167 imported file blobs were checked against the archive's Git blob SHA-1 values. The original archive SHA-256 above was independently verified in the project workspace.
 - Candidate lineage: Single 14 Cold 1.
 - Runtime identity: `single-14-lean3`.
 
@@ -29,7 +32,7 @@ A full Windows shutdown and cold boot on direct Ethernet was tested on 2026-12-1
 - Keep `Single 14 Diag 1` and `Single 14 Cold 1` as rollback baselines.
 - Do not upload credentials, account configuration, private logs, tokens, local paths, or unreviewed binaries as public source.
 - The existing `main` branch and v3.1.1 product baseline are unchanged by this research branch.
-- The complete candidate archive has been checksum-verified in the project workspace, but its source tree and executable have **not** yet been imported as GitHub files or a release asset. This branch currently contains the research record, not the complete Lean 3 source import.
+- The public source snapshot intentionally excludes the candidate EXE; do not treat the source import as a distributable installer.
 
 ## Original archive checksum
 
