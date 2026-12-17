@@ -1,0 +1,95 @@
+{
+  "baseline": {
+    "Files": 44,
+    "Packages": {
+      ".": true,
+      "cipher": true,
+      "model": true,
+      "network": true,
+      "utils": true
+    },
+    "If": 645,
+    "Switch": 17,
+    "Select": 15,
+    "For": 63,
+    "GoSites": 9,
+    "Timers": 8,
+    "TimeoutSites": 6,
+    "TickerSites": 0,
+    "RuntimeStateLabels": {
+      "checking": true,
+      "connecting": true,
+      "external": true,
+      "finishing": true,
+      "idle": true,
+      "online": true,
+      "rejected": true,
+      "waiting": true
+    },
+    "OperationNames": [
+      "none",
+      "opening",
+      "submitting",
+      "keeping",
+      "ending"
+    ],
+    "EngineAndCycleFields": 35,
+    "FilesWithHousekeeping": [
+      "admission.go",
+      "engine.go",
+      "exit_monitor.go",
+      "link.go",
+      "main.go",
+      "network/portal.go",
+      "router.go",
+      "service_windows.go"
+    ]
+  },
+  "candidate": {
+    "Files": 45,
+    "Packages": {
+      ".": true,
+      "cipher": true,
+      "model": true,
+      "network": true,
+      "utils": true
+    },
+    "If": 602,
+    "Switch": 26,
+    "Select": 11,
+    "For": 59,
+    "GoSites": 6,
+    "Timers": 6,
+    "TimeoutSites": 6,
+    "TickerSites": 0,
+    "RuntimeStateLabels": {
+      "checking": true,
+      "connecting": true,
+      "external": true,
+      "finishing": true,
+      "idle": true,
+      "online": true,
+      "rejected": true,
+      "waiting": true
+    },
+    "OperationNames": [
+      "none",
+      "opening",
+      "submitting",
+      "keeping",
+      "ending"
+    ],
+    "EngineAndCycleFields": 35,
+    "FilesWithHousekeeping": [
+      "admission.go",
+      "engine.go",
+      "exit_monitor.go",
+      "link.go",
+      "main.go",
+      "network/hedge.go",
+      "network/portal.go",
+      "router.go",
+      "service_windows.go"
+    ]
+  }
+}

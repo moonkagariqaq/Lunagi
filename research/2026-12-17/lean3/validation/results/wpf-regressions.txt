@@ -1,0 +1,17 @@
+PASS success
+PASS cancel
+PASS staging
+PASS ready
+PASS create
+PASS retire
+PASS denied
+PASS changed
+PASS stop
+PASS no-resume
+PASS unknown-scm
+PASS pending
+PASS 8 startup/save combinations, 4 route combinations and 13 ordinary/developer messages
+PASS export from GUI/service, refreshed read, no settings reads, rotation, UTF-8 boundary and 512 KiB bound
+Test.cs(4,58): warning CS0649: Field 'Settings.Remember' is never assigned to, and will always have its default value false
+PASS 120 cached-service status requests, fault/removal, portable owner and absent-owner; read/stop never start auth
+PASS 4 developer-only calls: auto selection, Unicode/quoted adapter, bad exit, hung child; no real network

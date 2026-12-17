@@ -1,0 +1,165 @@
+{
+  "scope": [
+    "EsurfingGo/admission.go",
+    "EsurfingGo/client.go",
+    "EsurfingGo/engine.go",
+    "EsurfingGo/exit_monitor.go",
+    "EsurfingGo/link.go",
+    "EsurfingGo/main.go",
+    "EsurfingGo/network/hedge.go",
+    "EsurfingGo/network/portal.go",
+    "EsurfingGo/session.go",
+    "EsurfingGo/states.go",
+    "EsurfingGo/timing.go"
+  ],
+  "totals": {
+    "owner_engine": {
+      "base": {
+        "physical": 926,
+        "code": 864,
+        "files": 1
+      },
+      "candidate": {
+        "physical": 912,
+        "code": 846,
+        "files": 1
+      },
+      "code_reduced_pct": 2.08
+    },
+    "scheduling_and_session_envelope": {
+      "base": {
+        "physical": 2591,
+        "code": 2337,
+        "files": 10
+      },
+      "candidate": {
+        "physical": 2544,
+        "code": 2283,
+        "files": 11
+      },
+      "code_reduced_pct": 2.31
+    },
+    "inclusive_envelope_with_shared_parsers": {
+      "base": {
+        "physical": 2900,
+        "code": 2614,
+        "files": 12
+      },
+      "candidate": {
+        "physical": 2850,
+        "code": 2556,
+        "files": 13
+      },
+      "code_reduced_pct": 2.22
+    },
+    "all_runtime_source": {
+      "base": {
+        "physical": 7302,
+        "code": 6673,
+        "files": 49
+      },
+      "candidate": {
+        "physical": 7196,
+        "code": 6561,
+        "files": 50
+      },
+      "code_reduced_pct": 1.68
+    },
+    "wpf_and_installer": {
+      "base": {
+        "physical": 1717,
+        "code": 1680,
+        "files": 5
+      },
+      "candidate": {
+        "physical": 1684,
+        "code": 1643,
+        "files": 5
+      },
+      "code_reduced_pct": 2.2
+    },
+    "windows_service": {
+      "base": {
+        "physical": 274,
+        "code": 259,
+        "files": 1
+      },
+      "candidate": {
+        "physical": 288,
+        "code": 270,
+        "files": 1
+      },
+      "code_reduced_pct": -4.25
+    }
+  },
+  "changed_files": {
+    "CampusLink.cs": [
+      443,
+      457
+    ],
+    "EsurfingGo/admission.go": [
+      224,
+      219
+    ],
+    "EsurfingGo/client.go": [
+      348,
+      349
+    ],
+    "EsurfingGo/engine.go": [
+      864,
+      846
+    ],
+    "EsurfingGo/exit_monitor.go": [
+      75,
+      51
+    ],
+    "EsurfingGo/iface.go": [
+      80,
+      38
+    ],
+    "EsurfingGo/link.go": [
+      411,
+      394
+    ],
+    "EsurfingGo/main.go": [
+      63,
+      62
+    ],
+    "EsurfingGo/network/client.go": [
+      157,
+      153
+    ],
+    "EsurfingGo/network/connectivity.go": [
+      206,
+      202
+    ],
+    "EsurfingGo/network/hedge.go": [
+      0,
+      40
+    ],
+    "EsurfingGo/network/portal.go": [
+      174,
+      147
+    ],
+    "EsurfingGo/router.go": [
+      118,
+      136
+    ],
+    "EsurfingGo/service_windows.go": [
+      259,
+      270
+    ],
+    "EsurfingGo/session.go": [
+      129,
+      126
+    ],
+    "Mobile.cs": [
+      967,
+      966
+    ],
+    "Router.cs": [
+      66,
+      16
+    ]
+  }
+}

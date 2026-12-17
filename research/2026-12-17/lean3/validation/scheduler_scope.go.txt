@@ -1,0 +1,88 @@
+// Paired functional scope; use alongside all-source size and broad file envelope.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+var selectFuncs = map[string]string{
+	"main.go":            "nextRedirects transientHeartbeat isCancelledHeartbeat waitOnline checkOnline",
+	"link.go":            "binding checks firstExit openCampus admit Submit Keep monitorExit Probe End",
+	"admission.go":       "ticketRetryPause acquireTicket",
+	"client.go":          "resetSession finishLogin heartbeatInterval Term canVerifySession",
+	"network/portal.go":  "PortalQuery probeHTTP discoveryFailure Complete evidence dnsBlocked",
+	"network/connectivity.go": "redirectAddressPair portalAddresses",
+	"network/legacy_http.go": "PortalAddressFor",
+	"service_windows.go": "Execute startHost close offerHint",
+}
+
+func count(root string) (map[string]int, int) {
+	out := map[string]int{}
+	total := 0
+	fs := token.NewFileSet()
+	paths := map[string]bool{"engine.go": true, "exit_monitor.go": true, "network/hedge.go": true}
+	for name := range selectFuncs {
+		paths[name] = true
+	}
+	for name := range paths {
+		p := filepath.Join(root, name)
+		d, e := os.ReadFile(p)
+		if e != nil {
+			if os.IsNotExist(e) {
+				continue
+			}
+			panic(e)
+		}
+		lines := strings.Split(string(d), "\n")
+		include := make([]bool, len(lines))
+		f, e := parser.ParseFile(fs, p, d, 0)
+		if e != nil {
+			panic(e)
+		}
+		wanted, limited := selectFuncs[name]
+		if !limited {
+			for i := range include {
+				include[i] = true
+			}
+		} else {
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || !strings.Contains(" "+wanted+" ", " "+fn.Name.Name+" ") {
+					continue
+				}
+				for i := fs.Position(fn.Pos()).Line - 1; i < fs.Position(fn.End()).Line; i++ {
+					include[i] = true
+				}
+			}
+		}
+		n := 0
+		for i, s := range lines {
+			if s = strings.TrimSpace(s); include[i] && s != "" && !strings.HasPrefix(s, "//") {
+				n++
+			}
+		}
+		out[name] = n
+		total += n
+	}
+	return out, total
+}
+func main() {
+	type stats struct {
+		ByFile map[string]int
+		Total  int
+	}
+	r := map[string]stats{}
+	for i, root := range os.Args[1:] {
+		m, n := count(root)
+		r[[]string{"baseline", "candidate"}[i]] = stats{m, n}
+	}
+	b, _ := json.MarshalIndent(r, "", "  ")
+	fmt.Println(string(b))
+}

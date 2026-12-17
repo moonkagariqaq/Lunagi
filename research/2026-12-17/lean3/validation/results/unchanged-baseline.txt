@@ -1,0 +1,10 @@
+=== RUN   TestDurableStopIsIdempotent
+    idempotence_test.go:25: 停止状态保存失败 true 1 1
+--- FAIL: TestDurableStopIsIdempotent (0.00s)
+=== RUN   TestUnchangedSavePreservesLease
+    idempotence_test.go:48: same-profile save + cable bounce: opens=2 logins=2 closes=1 heartbeats=0 old=rev1 saved=5851dc7c-a5ec-4254-8d29-dbf90d1f0bd4
+    idempotence_test.go:50: unnecessary reacquisition
+--- FAIL: TestUnchangedSavePreservesLease (0.00s)
+FAIL
+FAIL	esurfing	0.004s
+FAIL

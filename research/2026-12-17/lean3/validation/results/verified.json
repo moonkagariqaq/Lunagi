@@ -1,0 +1,13 @@
+{
+  "go_test_race": "pass",
+  "passed_named_cases_including_subtests": 310,
+  "skipped": [
+    "TestSingle9End"
+  ],
+  "failed": [],
+  "windows_cross_vet": "pass",
+  "windows_x64_go_wpf_build": "pass",
+  "winexe_sha256": "4b5d96f68de926e7ebabf925cfdb9d8c890c5baf464c4e3c1a4154bbb118c658",
+  "embedded_service_sha256": "860e03380799fb04be3c098ccf9bc5bd3e6eeaa6fec801a867af4958d186f475",
+  "embedded_service_count": 1
+}
