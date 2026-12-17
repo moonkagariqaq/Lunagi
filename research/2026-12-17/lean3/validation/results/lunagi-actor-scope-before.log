@@ -1,0 +1,15 @@
+=== RUN   TestBootPolicyIsNotSessionIdentity
+=== RUN   TestBootPolicyIsNotSessionIdentity/boot_only
+    scope_test.go:34: opens=2 submits=2 closes=1 recovered=0
+    scope_test.go:40: wrongly retired
+=== RUN   TestBootPolicyIsNotSessionIdentity/previous_credential_edit
+    scope_test.go:34: opens=2 submits=2 closes=1 recovered=0
+=== RUN   TestBootPolicyIsNotSessionIdentity/failed_persist
+    scope_test.go:34: opens=1 submits=1 closes=0 recovered=1
+--- FAIL: TestBootPolicyIsNotSessionIdentity (0.00s)
+    --- FAIL: TestBootPolicyIsNotSessionIdentity/boot_only (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/previous_credential_edit (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/failed_persist (0.00s)
+FAIL
+FAIL	esurfing	0.007s
+FAIL

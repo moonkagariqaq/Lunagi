@@ -1,0 +1,77 @@
+=== RUN   TestDurableStopIsIdempotent
+--- PASS: TestDurableStopIsIdempotent (0.00s)
+=== RUN   TestBootPolicyIsNotSessionIdentity
+=== RUN   TestBootPolicyIsNotSessionIdentity/boot_only
+    scope_test.go:34: opens=1 submits=1 closes=0 recovered=1
+=== RUN   TestBootPolicyIsNotSessionIdentity/previous_credential_edit
+    scope_test.go:34: opens=2 submits=2 closes=1 recovered=0
+=== RUN   TestBootPolicyIsNotSessionIdentity/failed_persist
+    scope_test.go:34: opens=1 submits=1 closes=0 recovered=1
+--- PASS: TestBootPolicyIsNotSessionIdentity (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/boot_only (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/previous_credential_edit (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/failed_persist (0.00s)
+=== RUN   TestSingle11StopAndReplace
+=== RUN   TestSingle11StopAndReplace/stop
+=== RUN   TestSingle11StopAndReplace/forget
+=== RUN   TestSingle11StopAndReplace/account
+=== RUN   TestSingle11StopAndReplace/route
+=== RUN   TestSingle11StopAndReplace/prior_change
+--- PASS: TestSingle11StopAndReplace (0.01s)
+    --- PASS: TestSingle11StopAndReplace/stop (0.00s)
+    --- PASS: TestSingle11StopAndReplace/forget (0.00s)
+    --- PASS: TestSingle11StopAndReplace/account (0.00s)
+    --- PASS: TestSingle11StopAndReplace/route (0.00s)
+    --- PASS: TestSingle11StopAndReplace/prior_change (0.00s)
+=== RUN   TestDurableStopIsIdempotent
+--- PASS: TestDurableStopIsIdempotent (0.00s)
+=== RUN   TestBootPolicyIsNotSessionIdentity
+=== RUN   TestBootPolicyIsNotSessionIdentity/boot_only
+    scope_test.go:34: opens=1 submits=1 closes=0 recovered=1
+=== RUN   TestBootPolicyIsNotSessionIdentity/previous_credential_edit
+    scope_test.go:34: opens=2 submits=2 closes=1 recovered=0
+=== RUN   TestBootPolicyIsNotSessionIdentity/failed_persist
+    scope_test.go:34: opens=1 submits=1 closes=0 recovered=1
+--- PASS: TestBootPolicyIsNotSessionIdentity (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/boot_only (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/previous_credential_edit (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/failed_persist (0.00s)
+=== RUN   TestSingle11StopAndReplace
+=== RUN   TestSingle11StopAndReplace/stop
+=== RUN   TestSingle11StopAndReplace/forget
+=== RUN   TestSingle11StopAndReplace/account
+=== RUN   TestSingle11StopAndReplace/route
+=== RUN   TestSingle11StopAndReplace/prior_change
+--- PASS: TestSingle11StopAndReplace (0.01s)
+    --- PASS: TestSingle11StopAndReplace/stop (0.00s)
+    --- PASS: TestSingle11StopAndReplace/forget (0.00s)
+    --- PASS: TestSingle11StopAndReplace/account (0.00s)
+    --- PASS: TestSingle11StopAndReplace/route (0.00s)
+    --- PASS: TestSingle11StopAndReplace/prior_change (0.00s)
+=== RUN   TestDurableStopIsIdempotent
+--- PASS: TestDurableStopIsIdempotent (0.00s)
+=== RUN   TestBootPolicyIsNotSessionIdentity
+=== RUN   TestBootPolicyIsNotSessionIdentity/boot_only
+    scope_test.go:34: opens=1 submits=1 closes=0 recovered=1
+=== RUN   TestBootPolicyIsNotSessionIdentity/previous_credential_edit
+    scope_test.go:34: opens=2 submits=2 closes=1 recovered=0
+=== RUN   TestBootPolicyIsNotSessionIdentity/failed_persist
+    scope_test.go:34: opens=1 submits=1 closes=0 recovered=1
+--- PASS: TestBootPolicyIsNotSessionIdentity (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/boot_only (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/previous_credential_edit (0.00s)
+    --- PASS: TestBootPolicyIsNotSessionIdentity/failed_persist (0.00s)
+=== RUN   TestSingle11StopAndReplace
+=== RUN   TestSingle11StopAndReplace/stop
+=== RUN   TestSingle11StopAndReplace/forget
+=== RUN   TestSingle11StopAndReplace/account
+=== RUN   TestSingle11StopAndReplace/route
+=== RUN   TestSingle11StopAndReplace/prior_change
+--- PASS: TestSingle11StopAndReplace (0.00s)
+    --- PASS: TestSingle11StopAndReplace/stop (0.00s)
+    --- PASS: TestSingle11StopAndReplace/forget (0.00s)
+    --- PASS: TestSingle11StopAndReplace/account (0.00s)
+    --- PASS: TestSingle11StopAndReplace/route (0.00s)
+    --- PASS: TestSingle11StopAndReplace/prior_change (0.00s)
+PASS
+ok  	esurfing	1.089s

@@ -1,0 +1,6 @@
+PASS ablation: one signal, no stage acknowledgement -> rejected by success
+PASS ablation: one signal, no release acknowledgement -> rejected by success
+PASS ablation: profile copied before old instance quiesces -> rejected by pending
+PASS ablation: observe SCM only through previous GUI hint -> rejected by unknown-scm
+PASS ablation: service logs in before old profile retirement -> rejected by success
+PASS ablation: retire old profile ahead of service readiness -> rejected by success

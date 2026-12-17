@@ -1,0 +1,10 @@
+=== RUN   TestSingle9End
+=== RUN   TestSingle9End/ack
+    single9_test.go:70: End=56.216151ms, POST=1, exit probes=0, 注销应答 路径=same_origin HTTP=200 Error-Code=0 ack 耗时(ms)=56
+=== RUN   TestSingle9End/timeout
+    single9_test.go:70: End=1.503797723s, POST=1, exit probes=0, 注销应答 路径=same_origin HTTP=0 Error-Code=- timeout 已连接=true 已写出=true 收到首字节=false 耗时(ms)=1503
+--- PASS: TestSingle9End (1.56s)
+    --- PASS: TestSingle9End/ack (0.06s)
+    --- PASS: TestSingle9End/timeout (1.50s)
+PASS
+ok  	esurfing	2.573s

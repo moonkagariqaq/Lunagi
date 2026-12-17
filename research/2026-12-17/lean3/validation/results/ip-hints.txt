@@ -1,0 +1,18 @@
+core coldboot14-candidate/source/EsurfingGo
+=== RUN   TestNativeAddressHintsScript
+    lean_address_hint_test.go:9: other_interface: 100 hints, 100 new exit observations, total submissions=1
+    lean_address_hint_test.go:9: same_unchanged: 100 hints, 100 new exit observations, total submissions=1
+    lean_address_hint_test.go:9: system_resume: 1 hints, 1 new exit observations, total submissions=1
+    lean_address_hint_test.go:15: binding changed: new discovery=0, session owned=true, logout=0, total submissions=1
+--- PASS: TestNativeAddressHintsScript (0.01s)
+PASS
+ok  	esurfing	1.019s
+core lunagi-net-guard/source/EsurfingGo
+=== RUN   TestNativeAddressHintsScript
+    lean_address_hint_test.go:9: other_interface: 100 hints, 0 new exit observations, total submissions=1
+    lean_address_hint_test.go:9: same_unchanged: 100 hints, 0 new exit observations, total submissions=1
+    lean_address_hint_test.go:9: system_resume: 1 hints, 1 new exit observations, total submissions=1
+    lean_address_hint_test.go:15: binding changed: new discovery=1, session owned=false, logout=0, total submissions=1
+--- PASS: TestNativeAddressHintsScript (0.00s)
+PASS
+ok  	esurfing	1.055s

@@ -1,0 +1,18 @@
+core coldboot14-candidate/source/EsurfingGo
+=== RUN   TestNativeBurstDoesNotHideMedia
+    lean_burst_test.go:12: other-address pending + physical selected-interface callback: media snapshots = 1
+--- PASS: TestNativeBurstDoesNotHideMedia (0.00s)
+PASS
+ok  	esurfing	1.014s
+core lunagi-lean1/source/EsurfingGo
+=== RUN   TestNativeBurstDoesNotHideMedia
+    lean_burst_test.go:12: other-address pending + physical selected-interface callback: media snapshots = 0
+--- PASS: TestNativeBurstDoesNotHideMedia (0.00s)
+PASS
+ok  	esurfing	1.014s
+core lunagi-net-guard/source/EsurfingGo
+=== RUN   TestNativeBurstDoesNotHideMedia
+    lean_burst_test.go:12: other-address pending + physical selected-interface callback: media snapshots = 1
+--- PASS: TestNativeBurstDoesNotHideMedia (0.00s)
+PASS
+ok  	esurfing	1.017s

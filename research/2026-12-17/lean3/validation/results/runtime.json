@@ -1,0 +1,24 @@
+{
+  "baseline": {
+    "opens": 1,
+    "logins": 1,
+    "heartbeats": 480,
+    "egress_rounds": 7201,
+    "allocated_bytes": 4728112,
+    "allocations": 54741,
+    "timer_resets_for_100_status_reads": 100,
+    "scheduler_passes_for_100_status_reads": 100,
+    "runs": 7
+  },
+  "candidate": {
+    "opens": 1,
+    "logins": 1,
+    "heartbeats": 480,
+    "egress_rounds": 7201,
+    "allocated_bytes": 2942480,
+    "allocations": 47540,
+    "timer_resets_for_100_status_reads": 0,
+    "scheduler_passes_for_100_status_reads": 0,
+    "runs": 7
+  }
+}

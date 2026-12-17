@@ -1,0 +1,8 @@
+=== RUN   TestOfflineWhileHeartbeatConfirms
+    lean_lowerbound_test.go:21: WAN only; first negative exit=24s, earlier confirmed beats=4; logins=1
+--- PASS: TestOfflineWhileHeartbeatConfirms (0.00s)
+=== RUN   TestHealthyRequestBaseline
+    lean_lowerbound_test.go:29: 24h open=1 login=1 beats=480 healthy exit rounds=3601
+--- PASS: TestHealthyRequestBaseline (0.02s)
+PASS
+ok  	esurfing	0.024s

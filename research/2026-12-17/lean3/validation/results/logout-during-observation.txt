@@ -1,0 +1,12 @@
+core coldboot14-candidate/source/EsurfingGo
+=== RUN   TestDisconnectIndependentOfAnonymousRead
+    lean_pending_read_test.go:15: logout begin latency=400ms confirmed at 54ms=false, after both lanes close: closed=1 submits=1
+--- PASS: TestDisconnectIndependentOfAnonymousRead (0.00s)
+PASS
+ok  	esurfing	1.040s
+core /workspace/scratch/6f65b3c0bca0/lunagi-postlogin-lab/source/EsurfingGo
+=== RUN   TestDisconnectIndependentOfAnonymousRead
+    lean_pending_read_test.go:15: logout begin latency=0s confirmed at 54ms=true, after both lanes close: closed=1 submits=1
+--- PASS: TestDisconnectIndependentOfAnonymousRead (0.00s)
+PASS
+ok  	esurfing	1.019s
