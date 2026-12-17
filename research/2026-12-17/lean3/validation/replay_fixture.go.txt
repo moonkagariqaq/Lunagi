@@ -1,0 +1,16 @@
+package main
+import("runtime";"testing";"testing/synctest";"time")
+// A whole-day deterministic application trace; repository, network, timer
+// outcomes simulated; process-wide allocator counts, not resident Windows RAM.
+func TestLeanActorReplayCost(t *testing.T) {
+ synctest.Test(t,func(t *testing.T){
+    l:=&simulated{delay:180*time.Second}
+    r:=run(t,newMemory(),l,true)
+    var a,b runtime.MemStats
+    runtime.ReadMemStats(&a)
+    advanceClock(24*time.Hour)
+    runtime.ReadMemStats(&b)
+    t.Logf("opens=%d logins=%d beats=%d probes=%d bytes=%d allocations=%d",len(l.fresh),l.submits,len(l.beat),l.probes,b.TotalAlloc-a.TotalAlloc,b.Mallocs-a.Mallocs)
+    if len(l.fresh)!=1||l.submits!=1||len(l.beat)!=480||l.probes!=7201||r.state().State!="online"{ t.Fatal("workload drift") }
+ })
+}

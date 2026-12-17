@@ -1,0 +1,18 @@
+core coldboot14-candidate/source/EsurfingGo
+=== RUN   TestAnonBindingRounds
+    leanbinding_test.go:20: first=false changed=false eligible_online=true binding_snapshots=4 anonymous_https_requests=1
+    leanbinding_test.go:20: first=false changed=true eligible_online=false binding_snapshots=5 anonymous_https_requests=1
+    leanbinding_test.go:20: first=true changed=false eligible_online=true binding_snapshots=4 anonymous_https_requests=1
+    leanbinding_test.go:20: first=true changed=true eligible_online=false binding_snapshots=5 anonymous_https_requests=1
+--- PASS: TestAnonBindingRounds (0.00s)
+PASS
+ok  	esurfing	1.020s
+core lunagi-postlogin-lab/source/EsurfingGo
+=== RUN   TestAnonBindingRounds
+    leanbinding_test.go:20: first=false changed=false eligible_online=true binding_snapshots=2 anonymous_https_requests=1
+    leanbinding_test.go:20: first=false changed=true eligible_online=false binding_snapshots=2 anonymous_https_requests=1
+    leanbinding_test.go:20: first=true changed=false eligible_online=true binding_snapshots=2 anonymous_https_requests=1
+    leanbinding_test.go:20: first=true changed=true eligible_online=false binding_snapshots=2 anonymous_https_requests=1
+--- PASS: TestAnonBindingRounds (0.00s)
+PASS
+ok  	esurfing	1.021s

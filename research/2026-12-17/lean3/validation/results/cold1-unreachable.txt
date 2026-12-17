@@ -1,0 +1,5 @@
+iface.go:19:6: unreachable func: ListNetworkInterfaces
+iface.go:51:6: unreachable func: PrintNetworkInterfaces
+iface.go:59:6: unreachable func: GetNetworkInterfaceByIndex
+session.go:19:6: unreachable func: NewSession
+trusted.go:29:6: unreachable func: configuredOrigin
