@@ -17,17 +17,22 @@ The archive records Go race tests (310 named cases including subtests; one skipp
 
 The candidate README reports a 3.31% reduction in the defined scheduling/session code envelope and 1.68% reduction in all Go/C# runtime source under its stated counting rules. The 50% target was not met.
 
+## Latest real-world test: cold boot
+
+A full Windows shutdown and cold boot on direct Ethernet was tested on 2026-12-17. The service started successfully and public connectivity returned, but the candidate classified the connection as external/not owned. The UI continued to indicate that the local machine was not authenticated. A manual Connect request did not enter portal discovery or credential submission, and Disconnect found no owned session.
+
+**Cold-boot session restoration: failed.** The exact protocol-level cause remains unconfirmed. See [BOOT_TEST.md](BOOT_TEST.md) for the sanitized observations and next investigation target.
+
 ## Important boundaries
 
 - Do not describe this candidate as a finished or production-ready release.
 - Keep `Single 14 Diag 1` and `Single 14 Cold 1` as rollback baselines.
 - Do not upload credentials, account configuration, private logs, tokens, local paths, or unreviewed binaries as public source.
 - The existing `main` branch and v3.1.1 product baseline are unchanged by this research branch.
+- The complete candidate archive has been checksum-verified in the project workspace, but its source tree and executable have **not** yet been imported as GitHub files or a release asset. This branch currently contains the research record, not the complete Lean 3 source import.
 
 ## Original archive checksum
 
 ```text
 04016fddf0215cb783067470c63a00fb3338d05364a26bf90caa8618f5161bc9  Lunagi-Lean3-Windows-x64-阶段候选.zip
 ```
-
-The full source archive still needs to be imported into this branch. This commit is an index/trace record, not the source import itself.
