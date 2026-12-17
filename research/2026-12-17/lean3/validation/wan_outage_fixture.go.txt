@@ -1,0 +1,31 @@
+package main
+import("testing";"testing/synctest";"context";"time")
+func TestOfflineWhileHeartbeatConfirms(t *testing.T){
+ synctest.Test(t,func(t *testing.T){
+  start:=time.Now()
+  var detected time.Duration
+  var beatsBeforeLossSeen int
+  l:=&simulated{delay:5*time.Second}
+  // Router's Ethernet, IP and default gateway are unchanged. Its upstream loses
+  // only public routing at 1 ms; heartbeat to the campus network keeps working.
+  l.onProbe=func(_ context.Context,_ int)observation{
+     public:=time.Since(start)<time.Millisecond
+     if !public && detected==0 {detected=time.Since(start); beatsBeforeLossSeen=len(l.beat)}
+     return observation{online:public}
+  }
+  r:=run(t,newMemory(),l,true)
+  if r.state().State!="online" {t.Fatal(r.state().State)}
+  advanceClock(25*time.Second)
+  s:=r.state()
+  if detected==0||beatsBeforeLossSeen==0||l.submits!=1||s.Since==0||s.State=="online" {t.Fatal(detected,beatsBeforeLossSeen,s.State)}
+  t.Logf("WAN only; first negative exit=%v, earlier confirmed beats=%d; logins=%d",detected,beatsBeforeLossSeen,l.submits)
+ })
+}
+func TestHealthyRequestBaseline(t *testing.T){
+ synctest.Test(t,func(t *testing.T){
+   l:=&simulated{delay:180*time.Second}
+   r:=run(t,newMemory(),l,true); advanceClock(24*time.Hour); s:=r.state()
+   if s.State!="online"||len(l.beat)!=480||l.submits!=1 {t.Fatal(s.State)}
+   t.Logf("24h open=%d login=%d beats=%d healthy exit rounds=%d",len(l.fresh),l.submits,len(l.beat),l.probes)
+ })
+}

@@ -1,0 +1,127 @@
+// Inspect static source structure; never run the application. Usage: copy to a
+// temp *.go file and use "go run metric.go BASE/core CANDIDATE/core".
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type count struct {
+	Files                                                               int
+	Packages                                                            map[string]bool
+	If, Switch, Select, For, GoSites, Timers, TimeoutSites, TickerSites int
+	RuntimeStateLabels                                                  map[string]bool
+	OperationNames                                                      []string
+	EngineAndCycleFields                                                int
+	FilesWithHousekeeping                                               []string
+}
+
+func walk(root string) count {
+	c := count{Packages: map[string]bool{}, RuntimeStateLabels: map[string]bool{}}
+	fs0 := token.NewFileSet()
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		a, e := parser.ParseFile(fs0, p, nil, 0)
+		if e != nil {
+			return e
+		}
+		c.Files++
+		rel, _ := filepath.Rel(root, filepath.Dir(p))
+		c.Packages[rel] = true
+		before := c.Timers + c.TickerSites + c.TimeoutSites
+		ast.Inspect(a, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.IfStmt:
+				c.If++
+			case *ast.SwitchStmt, *ast.TypeSwitchStmt:
+				c.Switch++
+			case *ast.SelectStmt:
+				c.Select++
+			case *ast.RangeStmt, *ast.ForStmt:
+				c.For++
+			case *ast.GoStmt:
+				c.GoSites++
+			case *ast.TypeSpec:
+				if x.Name.Name == "engine" || x.Name.Name == "cycle" {
+					if st, ok := x.Type.(*ast.StructType); ok {
+						for _, f := range st.Fields.List {
+							c.EngineAndCycleFields += len(f.Names)
+						}
+					}
+				}
+			case *ast.GenDecl:
+				if x.Tok == token.CONST {
+					op := false
+					for _, s := range x.Specs {
+						v, ok := s.(*ast.ValueSpec)
+						if !ok {
+							continue
+						}
+						if id, ok := v.Type.(*ast.Ident); ok && id.Name == "operation" {
+							op = true
+						}
+						if op {
+							for _, m := range v.Names {
+								c.OperationNames = append(c.OperationNames, m.Name)
+							}
+						}
+					}
+				}
+			case *ast.CallExpr:
+				r, ok := x.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				id, ok := r.X.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				switch id.Name + "." + r.Sel.Name {
+				case "time.NewTimer", "time.After", "time.AfterFunc":
+					c.Timers++
+				case "time.NewTicker", "time.Tick":
+					c.TickerSites++
+				case "context.WithTimeout", "context.WithDeadline":
+					c.TimeoutSites++
+				case "e.set", "e.halt":
+					if len(x.Args) > 0 {
+						if s, ok := x.Args[0].(*ast.BasicLit); ok && s.Kind == token.STRING {
+							c.RuntimeStateLabels[strings.Trim(s.Value, "\"")] = true
+						}
+					}
+				}
+			}
+			return true
+		})
+		if before != c.Timers+c.TickerSites+c.TimeoutSites {
+			r, _ := filepath.Rel(root, p)
+			c.FilesWithHousekeeping = append(c.FilesWithHousekeeping, r)
+		}
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+func main() {
+	r := map[string]count{}
+	for i, s := range os.Args[1:] {
+		r[[]string{"baseline", "candidate"}[i]] = walk(s)
+	}
+	b, _ := json.MarshalIndent(r, "", "  ")
+	fmt.Println(string(b))
+}
