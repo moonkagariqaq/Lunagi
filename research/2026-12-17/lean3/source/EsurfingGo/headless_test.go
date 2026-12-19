@@ -48,6 +48,13 @@ func TestServiceStartsWithoutGUI(t *testing.T) {
 func TestUnattendedPortalCycles(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := &simulated{}
+		handoffs := 0
+		l.onOpen = func(_ context.Context, n int) error {
+			if n > 1 && l.previous.usable(l.Device()) {
+				handoffs++
+			}
+			return nil
+		}
 		l.onProbe = func(_ context.Context, n int) observation {
 			if n <= 300 && n%3 != 1 {
 				return l.captive()
@@ -59,7 +66,7 @@ func TestUnattendedPortalCycles(t *testing.T) {
 		if l.submits != 101 || len(l.fresh) != 101 || l.closed != 100 || l.ended != 0 {
 			t.Fatal("unexpected login or cleanup count", l.submits, len(l.fresh), l.closed, l.ended)
 		}
-		if !l.previous.usable(l.Device()) || r.state().State != "online" {
+		if handoffs != 100 || r.state().State != "online" {
 			t.Fatal("lost portal handoff or failed to recover")
 		}
 		r.close()
