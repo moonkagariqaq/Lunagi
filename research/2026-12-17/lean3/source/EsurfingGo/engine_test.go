@@ -116,7 +116,7 @@ func run(t *testing.T, m *memoryRepo, l *simulated, boot bool) *runner {
 	if l.delay == 0 {
 		l.delay = 43 * time.Second
 	}
-	e, err := newEngine(m, l.open, true, boot, false)
+	e, err := newEngine(m, l.open, true, boot)
 	if err != nil {
 		t.Fatal(err)
 	}

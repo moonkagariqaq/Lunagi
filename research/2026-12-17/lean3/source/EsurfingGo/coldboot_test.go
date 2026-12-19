@@ -64,7 +64,7 @@ func TestColdBootWaitScope(t *testing.T) {
 func TestDNSBindingWake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		old := adapter{Name: "ethernet", Index: 7, IP: "192.0.2.2", Gateway: "192.0.2.1"}
-		e, _ := newEngine(newMemory(), nil, true, true, false)
+		e, _ := newEngine(newMemory(), nil, true, true)
 		after := time.Now().Add(71 * time.Second)
 		e.dnsBinding, e.wake, e.failures = old, after, 5
 		now := old

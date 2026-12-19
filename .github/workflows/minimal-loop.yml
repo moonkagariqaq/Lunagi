@@ -22,3 +22,17 @@ jobs:
       - run: go test -race -mod=readonly ./...
       - run: GOOS=windows GOARCH=amd64 go vet -mod=readonly ./...
       - run: GOOS=windows GOARCH=amd64 go build -mod=readonly ./...
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: research/2026-12-17/lean3/source/EsurfingGo/go.mod
+          cache: false
+      - name: Test and compile Windows service and GUI
+        shell: powershell
+        run: ./research/2026-12-17/lean3/source/Build.ps1

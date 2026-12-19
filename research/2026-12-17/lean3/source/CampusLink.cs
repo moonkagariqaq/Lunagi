@@ -384,6 +384,7 @@ internal static class Installer {
         if(s.AccountVersion!=expectedVersion||String.IsNullOrEmpty(expectedVersion)||s.Rejected||!s.Remember||String.IsNullOrEmpty(s.User)||String.IsNullOrEmpty(s.Password))
             throw new InvalidOperationException("账号已改变或尚未保存");
         s.Automatic=true;
+        s.ManualStop=false; // Installing auto-connect explicitly resumes this account.
         return s;
     }
     internal static void Install(string expectedVersion,Guid id) {
@@ -407,7 +408,7 @@ internal static class Installer {
             Recovery("failure "+App.ServiceName+" reset= 86400 actions= restart/5000/restart/30000/restart/60000");
             Recovery("failureflag "+App.ServiceName+" 1");
             using(var service=new ServiceController(App.ServiceName)){
-                service.Start(new[]{"await-ui"});Updater.WaitReady(service,true);
+                service.Start();Updater.WaitReady(service,true);
             }
             Store.RetirePortable(expectedVersion);
         }catch{

@@ -684,8 +684,8 @@ internal sealed partial class MainWindow:Window {
             installed=App.Installed;
             if(!installed){Notify("未找到后台服务");return;}
             cfg=s;loginAuto=true;
-            try{Update(await Task.Run(()=>ControlClient.Send("connect")));}
-            catch{Notify("后台已安装，请点击连接确认接管");return;}
+            try{Update(await Task.Run(()=>ControlClient.Send("status")));}
+            catch{Notify("后台已安装，暂时无法读取状态");return;}
             Go("连接");
         }catch(InvalidOperationException ex){Notify(ex.Message);}catch{Notify("自动连接设置未保存");}finally{busy=false;}
     }

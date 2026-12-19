@@ -52,7 +52,7 @@ func main() {
 			os.Exit(3)
 		}
 		defer windows.CloseHandle(h)
-		host, err := startHost(false, false, true, fmt.Sprintf("Local.%d", pid))
+		host, err := startHost(false, false, fmt.Sprintf("Local.%d", pid))
 		if err != nil {
 			os.Exit(4)
 		}
@@ -71,7 +71,7 @@ func (service) Execute(args []string, control <-chan svc.ChangeRequest, send cha
 	send <- svc.Status{State: svc.StartPending, WaitHint: 15000}
 	reason, _ := svc.DynamicStartReason()
 	boot := reason&(svc.StartReasonAuto|svc.StartReasonDelayedAuto) != 0 && reason&svc.StartReasonRestartOnFailure == 0
-	h, err := startHost(true, boot, len(args) > 1 && args[1] == "await-ui", "Control")
+	h, err := startHost(true, boot, "Control")
 	if err != nil {
 		return true, 1
 	}
@@ -157,7 +157,7 @@ func offerHint[T any](to chan<- T, value T) {
 	default:
 	}
 }
-func startHost(machine, boot, deferStart bool, name string) (*host, error) {
+func startHost(machine, boot bool, name string) (*host, error) {
 	if !inactive("LunagiWyuRC") || !machine && !inactive(serviceName) {
 		return nil, errors.New("service conflict")
 	}
@@ -179,8 +179,8 @@ func startHost(machine, boot, deferStart bool, name string) (*host, error) {
 		return nil, err
 	}
 	observer.Store(newDiagnostic(store.history))
-	diagnosticEvent(fmt.Sprintf("host_start machine=%t boot=%t defer_start=%t", machine, boot, deferStart))
-	e, err := newEngine(store, new(recentPeers).openCampus, machine, boot, deferStart)
+	diagnosticEvent(fmt.Sprintf("host_start machine=%t boot=%t", machine, boot))
+	e, err := newEngine(store, new(recentPeers).openCampus, machine, boot)
 	if err != nil {
 		return nil, err
 	}

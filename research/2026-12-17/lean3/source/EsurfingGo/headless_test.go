@@ -33,3 +33,14 @@ func TestHeadlessBootAndSlowProbe(t *testing.T) {
 		}
 	})
 }
+
+func TestServiceStartsWithoutGUI(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &simulated{}
+		r := run(t, newMemory(), l, false)
+		advanceClock(24 * time.Hour)
+		if l.submits != 1 || len(l.beat) == 0 || r.state().State != "online" {
+			t.Fatal("service depended on GUI or repeated login", l.submits, len(l.beat))
+		}
+	})
+}

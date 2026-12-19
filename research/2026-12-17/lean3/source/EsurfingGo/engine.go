@@ -112,7 +112,7 @@ type engine struct {
 	stopping                 bool
 }
 
-func newEngine(repo repository, open opener, machine, boot, deferStart bool) (*engine, error) {
+func newEngine(repo repository, open opener, machine, boot bool) (*engine, error) {
 	p, err := repo.read()
 	if err != nil {
 		return nil, err
@@ -131,7 +131,7 @@ func newEngine(repo repository, open opener, machine, boot, deferStart bool) (*e
 	e.snap = snapshot{Version: release, Installed: machine, State: "idle", Message: "尚未连接", AccountVersion: p.AccountVersion, LogToken: uuid.NewString(), Logs: []string{}}
 	if p.Rejected {
 		e.set("rejected", "登录未通过，已暂停自动提交")
-	} else if !deferStart && machine && p.Automatic && p.Remember && !p.ManualStop {
+	} else if machine && p.Automatic && p.Remember && !p.ManualStop {
 		e.snap.Desired = true
 		if boot {
 			e.bootDNSUntil = time.Now().Add(5 * time.Minute)
