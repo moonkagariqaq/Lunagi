@@ -75,3 +75,34 @@ func TestUnattendedPortalCycles(t *testing.T) {
 		}
 	})
 }
+
+func TestExternalAddressNoise(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &simulated{external: true}
+		e, err := newEngine(newMemory(), l.open, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		wake := make(chan uint32)
+		done := make(chan struct{})
+		go func() { defer close(done); e.loop(ctx, wake) }()
+		defer func() { cancel(); <-done }()
+		synctest.Wait()
+		for i := 0; i < 100; i++ {
+			wake <- 321
+			synctest.Wait()
+		}
+		if l.probes != 0 {
+			t.Fatal("unrelated interface caused probes", l.probes)
+		}
+		advanceClock(10 * time.Second)
+		wake <- uint32(l.Device().Index)
+		synctest.Wait()
+		wake <- 0
+		synctest.Wait()
+		if l.probes != 3 || l.submits != 0 || len(l.fresh) != 1 {
+			t.Fatal("timer, selected adapter or resume lost", l.probes, l.submits, len(l.fresh))
+		}
+	})
+}

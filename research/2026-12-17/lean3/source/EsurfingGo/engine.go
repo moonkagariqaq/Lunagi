@@ -82,15 +82,15 @@ const (
 // operation and one independent egress check can be in flight. No channel
 // takes ownership of credentials except the one, authorized Submit call.
 type cycle struct {
-	handoff                                    portalSample
-	checking                                   bool
-	active                                     link
-	owned, paused, first, retiring, wantLogout bool
-	activeRoute                                route
-	profileChanged                             bool
-	ctx                                        context.Context
-	cancel                                     context.CancelFunc
-	op                                         operation
+	handoff                             portalSample
+	checking                            bool
+	active                              link
+	owned, paused, retiring, wantLogout bool
+	activeRoute                         route
+	profileChanged                      bool
+	ctx                                 context.Context
+	cancel                              context.CancelFunc
+	op                                  operation
 
 	beat, probe, lastRedirect, started time.Time
 	bad, beatFailures                  int
@@ -242,13 +242,18 @@ func (e *engine) networkChanged(index uint32, address bool) {
 		e.dnsNetworkChange(index, pickAdapter)
 		return
 	}
+	// Zero is a system resume. Even before session confirmation an
+	// address notification still has to belong to the selected adapter.
+	if index != 0 && e.active != nil && uint32(e.active.Device().Index) != index {
+		return
+	}
 	if index == 0 || !e.owned || e.snap.Since == 0 {
 		if address {
 			e.check()
 		}
 		return
 	}
-	if !e.running() || uint32(e.active.Device().Index) != index {
+	if !e.running() {
 		return
 	}
 	if e.paused || e.firstRecoveryRetry() {
@@ -677,13 +682,14 @@ func (e *engine) submitted(period time.Duration, inferred bool, reply error, pri
 		e.fail("登录结果未知，需复核门户", time.Minute)
 	default:
 		now := time.Now()
-		e.timing.submitted, e.beat, e.probe, e.first = now, now.Add(period), now, !inferred
+		e.timing.submitted, e.beat = now, now.Add(period)
 		if inferred {
 			e.snap.Heartbeat = ticks(now)
 			e.online()
 			e.probe = now.Add(12 * time.Second)
 		} else {
 			e.set("checking", "会话已确认，正在验证出口")
+			e.launchProbe(true)
 		}
 	}
 }
@@ -792,6 +798,19 @@ func (e *engine) observe(o observation) {
 	}
 }
 
+func (e *engine) launchProbe(first bool) {
+	l, retry := e.active, e.bad > 0
+	e.launch(probing, 16*time.Second, func(ctx context.Context) func() {
+		start := time.Now()
+		o := l.Probe(ctx, first, retry)
+		if o.finished.IsZero() {
+			o.finished = time.Now()
+		}
+		o.elapsed = time.Since(start)
+		return func() { e.observe(o) }
+	})
+}
+
 // Run the due work and return its next deadline in one pass. Never compute a
 // deadline separately from the conditions that admit that work.
 func (e *engine) advance() (next time.Time) {
@@ -842,17 +861,7 @@ func (e *engine) advance() (next time.Time) {
 		})
 	}
 	if !e.checking && !e.paused && due(e.probe) {
-		l, first, retry := e.active, e.first, e.bad > 0
-		e.first = false
-		e.launch(probing, 16*time.Second, func(ctx context.Context) func() {
-			start := time.Now()
-			o := l.Probe(ctx, first, retry)
-			if o.finished.IsZero() {
-				o.finished = time.Now()
-			}
-			o.elapsed = time.Since(start)
-			return func() { e.observe(o) }
-		})
+		e.launchProbe(false)
 	}
 	return
 }
