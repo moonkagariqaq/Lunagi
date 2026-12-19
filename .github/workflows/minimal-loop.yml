@@ -1,0 +1,24 @@
+name: Minimal loop
+on:
+  push:
+    branches: [experiment/minimal-loop]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: research/2026-12-17/lean3/source/EsurfingGo/
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: research/2026-12-17/lean3/source/EsurfingGo/go.mod
+          cache: false
+      - run: go test -race -mod=readonly ./...
+      - run: GOOS=windows GOARCH=amd64 go vet -mod=readonly ./...
+      - run: GOOS=windows GOARCH=amd64 go build -mod=readonly ./...
