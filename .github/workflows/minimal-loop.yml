@@ -36,3 +36,48 @@ jobs:
       - name: Test and compile Windows service and GUI
         shell: powershell
         run: ./research/2026-12-17/lean3/source/Build.ps1
+      - name: Check candidate and package
+        shell: powershell
+        run: |
+          $build = Join-Path $PWD 'research/2026-12-17/lean3/build'
+          $exe = Join-Path $build 'Lunagi.exe'
+          $service = Join-Path $build 'lunagi-service.exe'
+          if (!(Test-Path $exe) -or !(Test-Path $service)) { throw 'Expected build output missing' }
+          $scan = 'Microsoft Defender scan not available on this runner.'
+          $detections = @()
+          try {
+            $status = Get-MpComputerStatus -ErrorAction Stop
+            if ($status.AMServiceEnabled -and $status.AntivirusEnabled) {
+              Start-MpScan -ScanType CustomScan -ScanPath $build -ErrorAction Stop
+              $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object {
+                ($_.Resources -join ';') -like "*$build*"
+              })
+              $scan = 'Microsoft Defender available: custom scan returned; detection history checked for the build directory.'
+            }
+          } catch {
+            $scan = 'Microsoft Defender scan or detection history could not be verified on this runner.'
+          }
+          if ($detections.Count -gt 0) { throw 'Defender reported a detection for the build output; do not distribute' }
+          if (!(Test-Path $exe) -or !(Test-Path $service)) { throw 'Build output missing after scan' }
+          $out = Join-Path $PWD 'candidate'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item -LiteralPath $exe -Destination $out
+          $hash = (Get-FileHash (Join-Path $out 'Lunagi.exe') -Algorithm SHA256).Hash
+          "$hash  Lunagi.exe" | Set-Content (Join-Path $out 'SHA256.txt') -Encoding ASCII
+          @(
+            'Lunagi minimal-1 - Windows x64 development candidate',
+            "Source commit: $env:GITHUB_SHA",
+            $scan,
+            'The application contains the Windows service. First-run installation requires administrator approval.',
+            'This is a test build, not a stable release. Campus network and long-term runtime have not been validated.',
+            'Do not proceed if Windows or antivirus reports an unsafe file.'
+          ) | Set-Content (Join-Path $out 'README.txt') -Encoding UTF8
+          Write-Output "SHA256: $hash"
+          Write-Output $scan
+      - name: Upload Windows x64 candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lunagi-minimal-1-windows-x64
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 14
