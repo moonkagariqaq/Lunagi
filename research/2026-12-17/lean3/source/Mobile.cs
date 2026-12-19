@@ -362,7 +362,7 @@ internal sealed partial class MainWindow:Window {
         cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;loginAuto=s.Automatic;
         if(drawer)CloseDrawer();
         if(connect)Command(true);else Go(page);
-        else if(!connect)Notify(name==""?"已忘记账号":"已保存，下次连接生效");
+        if(!connect)Notify(name==""?"已忘记账号":"已保存，下次连接生效");
     }
     void Login(){
         Add(T("登录校园网",21,ink,true,true),7);
