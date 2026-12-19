@@ -96,6 +96,8 @@ func TestExternalAddressNoise(t *testing.T) {
 		if l.probes != 0 {
 			t.Fatal("unrelated interface caused probes", l.probes)
 		}
+		// Synchronize the read above with the actor before its next timer fires.
+		(&runner{e: e}).state()
 		advanceClock(10 * time.Second)
 		wake <- uint32(l.Device().Index)
 		synctest.Wait()
