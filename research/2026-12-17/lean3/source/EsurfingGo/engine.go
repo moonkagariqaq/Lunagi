@@ -75,6 +75,7 @@ const (
 	submitting
 	keeping
 	ending
+	probing
 )
 
 // One owner for the entire lifetime of the service. At most one protocol
@@ -95,8 +96,7 @@ type cycle struct {
 	timing                             authTiming
 }
 type engine struct {
-	settled      chan func()
-	observations chan observation
+	settled chan func()
 	cycle
 	diagCommand              request
 	repo                     repository
@@ -127,7 +127,7 @@ func newEngine(repo repository, open opener, machine, boot, deferStart bool) (*e
 		}
 	}
 	p.settings = p.safe()
-	e := &engine{repo: repo, open: open, commands: make(chan call), interfaceWake: make(chan uint32, 1), settled: make(chan func(), 1), observations: make(chan observation, 1), current: p}
+	e := &engine{repo: repo, open: open, commands: make(chan call), interfaceWake: make(chan uint32, 1), settled: make(chan func(), 2), current: p}
 	e.snap = snapshot{Version: release, Installed: machine, State: "idle", Message: "尚未连接", AccountVersion: p.AccountVersion, LogToken: uuid.NewString(), Logs: []string{}}
 	if p.Rejected {
 		e.set("rejected", "登录未通过，已暂停自动提交")
@@ -402,22 +402,31 @@ func (e *engine) retire(logout bool) {
 	e.beat, e.probe = time.Time{}, time.Time{}
 }
 
-// Both mailboxes live as long as the owner. Per-tick work never allocates a
-// result channel, and egress observations are sent by value without a closure.
-func post[T any](parent context.Context, timeout time.Duration, to chan<- T, work func(context.Context) T) {
-	go func() {
-		ctx, cancel := context.WithTimeout(parent, timeout)
-		defer cancel()
-		to <- work(ctx)
-	}()
-}
+// One completion queue for the protocol worker and the independent probe.
+// Only the event loop changes state, even when both finish together.
 func (e *engine) launch(op operation, timeout time.Duration, work func(context.Context) func()) {
 	parent := e.ctx
 	if op == ending {
 		parent = context.Background()
 	}
-	e.op = op
-	post(parent, timeout, e.settled, work)
+	if op == probing {
+		e.checking = true
+	} else {
+		e.op = op
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		apply := work(ctx)
+		e.settled <- func() {
+			if op == probing {
+				e.checking = false
+			} else {
+				e.op = none
+			}
+			apply()
+		}
+	}()
 }
 func (e *engine) cleanup() {
 	if !e.retiring || e.op != none {
@@ -836,15 +845,14 @@ func (e *engine) advance() (next time.Time) {
 	if !e.checking && !e.paused && due(e.probe) {
 		l, first, retry := e.active, e.first, e.bad > 0
 		e.first = false
-		e.checking = true
-		post(e.ctx, 16*time.Second, e.observations, func(ctx context.Context) observation {
+		e.launch(probing, 16*time.Second, func(ctx context.Context) func() {
 			start := time.Now()
 			o := l.Probe(ctx, first, retry)
 			if o.finished.IsZero() {
 				o.finished = time.Now()
 			}
 			o.elapsed = time.Since(start)
-			return o
+			return func() { e.observe(o) }
 		})
 	}
 	return
@@ -853,7 +861,6 @@ func (e *engine) loop(ctx context.Context, wake <-chan uint32) {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	stop := ctx.Done()
-	var armed time.Time
 	for {
 		d := e.advance()
 		if e.stopping && !e.retiring {
@@ -861,13 +868,9 @@ func (e *engine) loop(ctx context.Context, wake <-chan uint32) {
 		}
 		var tick <-chan time.Time
 		if !d.IsZero() {
-			if d != armed {
-				timer.Reset(time.Until(d))
-				armed = d
-			}
+			timer.Reset(time.Until(d))
 			tick = timer.C
 		}
-	receive:
 		select {
 		case <-stop:
 			stop = nil
@@ -890,17 +893,9 @@ func (e *engine) loop(ctx context.Context, wake <-chan uint32) {
 			s.Error = msg
 			c.reply <- s
 			traceEvent(c.req, "actor_reply", time.Now(), time.Since(startCmd).Milliseconds())
-			if c.req.Action == "status" && (d.IsZero() || d.After(time.Now())) {
-				goto receive // read-only; retain the already-armed wait
-			}
 		case apply := <-e.settled:
-			e.op = none
 			apply()
-		case o := <-e.observations:
-			e.checking = false
-			e.observe(o)
 		case <-tick:
-			armed = time.Time{}
 		}
 	}
 }
