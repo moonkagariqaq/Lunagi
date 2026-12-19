@@ -18,11 +18,10 @@ const directory = "Lunagi-Single"
 
 type disk struct {
 	path, history, owner, day string
-	machine                   bool
 	drops, recovers           int
 }
 
-func dpapi(input []byte, protect, machine bool) ([]byte, error) {
+func dpapi(input []byte, protect bool) ([]byte, error) {
 	if len(input) == 0 || len(input) > 128<<10 {
 		return nil, errors.New("invalid settings")
 	}
@@ -31,9 +30,7 @@ func dpapi(input []byte, protect, machine bool) ([]byte, error) {
 	flags := uint32(windows.CRYPTPROTECT_UI_FORBIDDEN)
 	var err error
 	if protect {
-		if machine {
-			flags |= windows.CRYPTPROTECT_LOCAL_MACHINE
-		}
+		flags |= windows.CRYPTPROTECT_LOCAL_MACHINE
 		err = windows.CryptProtectData(&b, nil, nil, 0, nil, flags, &result)
 	} else {
 		err = windows.CryptUnprotectData(&b, nil, nil, 0, nil, flags, &result)
@@ -46,46 +43,28 @@ func dpapi(input []byte, protect, machine bool) ([]byte, error) {
 	defer clear(raw)
 	return append([]byte(nil), raw...), nil
 }
-func newDisk(machine bool) (*disk, error) {
-	id := windows.FOLDERID_LocalAppData
-	if machine {
-		id = windows.FOLDERID_ProgramData
-	}
-	base, err := windows.KnownFolderPath(id, 0)
+func newDisk() (*disk, error) {
+	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
 	if err != nil {
 		return nil, err
 	}
 	root := filepath.Join(base, directory)
-	d := &disk{path: filepath.Join(root, "settings.dat"), history: root, machine: machine}
-	if machine {
-		id, err := os.ReadFile(filepath.Join(root, "bin", "owner.sid"))
-		if err != nil {
-			return nil, err
-		}
-		sid, err := windows.StringToSid(strings.TrimSpace(string(id)))
-		if err != nil {
-			return nil, err
-		}
-		d.owner = sid.String()
-		d.path = filepath.Join(root, "data", "settings.dat")
-		d.history = filepath.Join(root, "Diagnostics")
-	} else {
-		tok, err := windows.GetCurrentProcessToken().GetTokenUser()
-		if err != nil {
-			return nil, err
-		}
-		d.owner = tok.User.Sid.String()
-		if err := os.MkdirAll(root, 0700); err != nil {
-			return nil, err
-		}
+	id, err := os.ReadFile(filepath.Join(root, "bin", "owner.sid"))
+	if err != nil {
+		return nil, err
 	}
-	return d, nil
+	sid, err := windows.StringToSid(strings.TrimSpace(string(id)))
+	if err != nil {
+		return nil, err
+	}
+	return &disk{
+		owner:   sid.String(),
+		path:    filepath.Join(root, "data", "settings.dat"),
+		history: filepath.Join(root, "Diagnostics"),
+	}, nil
 }
 func (d *disk) read() (profile, error) {
 	f, err := os.Open(d.path)
-	if !d.machine && os.IsNotExist(err) {
-		return profile{settings: settings{OwnerSid: d.owner, route: route{Portal: "http://121.8.177.212:7001/index.cgi"}}}, nil
-	}
 	if err != nil {
 		return profile{}, err
 	}
@@ -94,7 +73,7 @@ func (d *disk) read() (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	plain, err := dpapi(b, false, d.machine)
+	plain, err := dpapi(b, false)
 	if err != nil {
 		return profile{}, err
 	}
@@ -108,13 +87,13 @@ func (d *disk) read() (profile, error) {
 }
 
 // Ciphertext only. Write-through atomic replacement in the same ACL-protected directory.
-func writeProtected(path string, value any, machine bool) error {
+func writeProtected(path string, value any) error {
 	plain, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
 	defer clear(plain)
-	raw, err := dpapi(plain, true, machine)
+	raw, err := dpapi(plain, true)
 	if err != nil {
 		return err
 	}
@@ -138,9 +117,9 @@ func writeProtected(path string, value any, machine bool) error {
 	dst, _ := windows.UTF16PtrFromString(path)
 	return windows.MoveFileEx(src, dst, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
 }
-func (d *disk) write(p profile) error { return writeProtected(d.path, p, d.machine) }
+func (d *disk) write(p profile) error { return writeProtected(d.path, p) }
 func (d *disk) remember(r route) {
-	_ = writeProtected(filepath.Join(d.history, "route.dat"), r, d.machine)
+	_ = writeProtected(filepath.Join(d.history, "route.dat"), r)
 }
 func (d *disk) count(line string) {
 	if strings.HasPrefix(line, "#rollover-counts ") {

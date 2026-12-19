@@ -26,7 +26,7 @@ using Microsoft.Win32;
 [assembly: AssemblyFileVersion("3.1.2.7")]
 // WPF owns presentation only. The installed service is the single embedded Go binary.
 internal static class App {
-    internal const string Release="single-14-lean3";
+    internal const string Release="minimal-1";
     internal const string ServiceName="LunagiSingle", PipeName="Lunagi.Single.Control";
     internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"Lunagi-Single");
     internal static readonly string Bin=Path.Combine(Root,"bin"), Data=Path.Combine(Root,"data");
@@ -39,12 +39,12 @@ internal static class App {
                 bool acquired;
                 using(var exclusive=new Mutex(true,@"Global\Lunagi.Single.Administration",out acquired)){
                     if(!acquired)throw new InvalidOperationException("已有后台管理操作正在进行");
-                    if(args[0]=="--install-auto"&&args.Length==3)Installer.Install(args[1],Guid.ParseExact(args[2],"N"));
+                    if(args[0]=="--install-auto"&&args.Length==2)Installer.Install(args[1]);
                     else if(args[0]=="--remove-auto"&&args.Length==1)Installer.Remove();
                     else if((args[0]=="--rollback"||args[0]=="--update")&&args.Length==1)Environment.ExitCode=Updater.Run(args[0]=="--rollback");
                     else Environment.ExitCode=1;
                 }
-            }catch(Exception e){Environment.ExitCode=1;if(args[0]!="--install-auto")MessageBox.Show("后台操作未完成："+e.Message,"Lunagi");}
+            }catch(Exception e){Environment.ExitCode=1;MessageBox.Show("后台操作未完成："+e.Message,"Lunagi");}
             return;
         }
 #if PREVIEW
@@ -57,6 +57,15 @@ internal static class App {
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             var app=new System.Windows.Application{ShutdownMode=System.Windows.ShutdownMode.OnExplicitShutdown};
             if(args.Length==0&&!MainWindow.Welcome()){app.Shutdown();return;}
+            if(!Installed){
+                if(MessageBox.Show("连接需要安装 Windows 后台服务。安装需要管理员权限，退出界面后服务仍会运行。将导入本账号原有的便携配置，开机自动连接默认关闭。是否继续？","Lunagi",MessageBoxButtons.YesNo)!=DialogResult.Yes){app.Shutdown();return;}
+                try{
+                    using(var p=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--install-auto "+WindowsIdentity.GetCurrent().User.Value){UseShellExecute=true,Verb="runas"})){
+                        p.WaitForExit();
+                        if(p.ExitCode!=0||!Installed){app.Shutdown();return;}
+                    }
+                }catch(Win32Exception){app.Shutdown();return;}
+            }
             MainWindow window;try{window=new MainWindow(null);}catch{MessageBox.Show("配置文件不可用，请确认安装账号及文件权限。","Lunagi");app.Shutdown();return;}
             app.MainWindow=window;
             app.ShutdownMode=System.Windows.ShutdownMode.OnMainWindowClose;
@@ -97,52 +106,6 @@ internal static class App {
             using(var service=new ServiceController("LunagiWyuRC")){
                 if(service.Status!=ServiceControllerStatus.Stopped||automatic&&Convert.ToInt32(key.GetValue("Start",2))==2)
                     throw new InvalidOperationException("请先停止旧版服务，安装前还需关闭其自动启动。旧版不会被覆盖。");
-            }
-        }
-    }
-    // Two one-shot, same-user signals. They carry no data and confer no
-    // authority: the helper still checks the DPAPI profile and service owner.
-    internal static string Signal(Guid id,string phase){return @"Local\Lunagi.Single."+id.ToString("N")+"."+phase;}
-    static EventWaitHandle CreateSignal(Guid id,string phase){
-        var acl=new EventWaitHandleSecurity();
-        acl.SetAccessRuleProtection(true,false);
-        acl.AddAccessRule(new EventWaitHandleAccessRule(WindowsIdentity.GetCurrent().User,EventWaitHandleRights.FullControl,AccessControlType.Allow));
-        bool created;
-        var h=new EventWaitHandle(false,EventResetMode.ManualReset,Signal(id,phase),out created,acl);
-        if(!created){h.Dispose();throw new IOException("交接信号已存在");}
-        return h;
-    }
-    internal static bool InstallFromUI(Settings s) {
-        Guid version;
-        if(!Guid.TryParse(s.AccountVersion,out version))throw new InvalidOperationException("请先重新保存账号");
-        Guid id=Guid.NewGuid();
-        using(var prepared=CreateSignal(id,"prepared"))
-        using(var released=CreateSignal(id,"released")){
-            Process helper;
-            try{
-                helper=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--install-auto "+version.ToString("D")+" "+id.ToString("N")){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden});
-            }catch(Win32Exception){return false;}
-            using(helper)
-            using(var exited=new ManualResetEvent(false)){
-                exited.SafeWaitHandle=new Microsoft.Win32.SafeHandles.SafeWaitHandle(helper.Handle,false);
-                // A cancelled UAC or a staging error leaves the active connection alone.
-                if(WaitHandle.WaitAny(new WaitHandle[]{exited,prepared})!=1)return false;
-                bool resume=ControlClient.HasLocal && ControlClient.Send("status").Desired;
-                try{
-                    ControlClient.StopLocal(); // waits for actual process exit
-                    released.Set();
-                }catch{
-                    // Without release, staging can only time out and roll back.
-                    // Check for a late portable exit after the helper terminates.
-                }
-                helper.WaitForExit();
-                if(helper.ExitCode==0)return true;
-                if(resume && !ControlClient.HasLocal && Native.ServiceAbsent()){
-                    var old=Store.Read(false);
-                    if(old.AccountVersion==s.AccountVersion && old.Remember && !old.Rejected && !old.ManualStop)
-                        ControlClient.Send("connect",old);
-                }
-                return false;
             }
         }
     }
@@ -269,58 +232,20 @@ internal sealed class Snapshot {
 }
 internal static class ControlClient {
     static readonly object gate=new object();
-    static readonly int owner=Process.GetCurrentProcess().Id;
-    static Process local;
-    internal static bool HasLocal{get{var p=local;try{return p!=null&&!p.HasExited;}catch{return false;}}}
     internal static string PortableCore(){lock(gate)return App.ExtractCore(Path.Combine(Store.LocalRoot,"bin"));}
-    static void StartLocal(){
-        App.EnsureOldStopped(false);
-        if(HasLocal)return;
-        if(local!=null)local.Dispose();
-        string path=PortableCore();
-        local=Process.Start(new ProcessStartInfo(path,"--foreground "+owner){UseShellExecute=false,CreateNoWindow=true});
-    }
-    internal static void StopLocal(){
-        lock(gate){
-            if(!HasLocal)return;
-            try{Exchange(false,"quit",null,null);}catch{if(!local.HasExited)throw;}
-            if(!local.WaitForExit(26000))throw new System.TimeoutException();
-            local.Dispose();local=null;
-        }
-    }
-    // A status read cannot start, change or stop a session. A live service's
-    // identity is still verified against SCM by Exchange; don't open it twice.
-    internal static Snapshot ReadStatus(bool machine,string token){
-        lock(gate){
-            if(machine){
-                try{return Exchange(true,"status",null,token);}
-                catch{if(!Native.ServiceAbsent())throw;}
-            }
-            return HasLocal?Send("status",null,token):new Snapshot();
-        }
-    }
     internal static Snapshot Send(string action,Settings settings=null,string token=null,int trace=0){
         lock(gate){
-            bool machine=App.Installed;
-            if(!machine){
-                if(action=="status"||action=="disconnect"){
-                    if(!HasLocal)return new Snapshot();
-                }else{
-                    if(action=="check"&&!HasLocal)return new Snapshot();
-                    StartLocal();
-                }
-            }
             if(action=="connect"&&settings!=null&&settings.Remember)
                 settings=new Settings{AccountVersion=settings.AccountVersion}; // saved secrets stay with the owner
-            return Exchange(machine,action,settings,token,trace);
+            return Exchange(action,settings,token,trace);
         }
     }
-    static Snapshot Exchange(bool machine,string action,Settings settings,string token,int trace=0){
-        string name=machine?App.PipeName:"Lunagi.Single.Local."+owner;
+    static Snapshot Exchange(string action,Settings settings,string token,int trace=0){
+        string name=App.PipeName;
         var rights=PipeAccessRights.ReadWrite|PipeAccessRights.Synchronize;
         using(var pipe=new NamedPipeClientStream(".",name,rights,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification,HandleInheritability.None)) {
-            pipe.Connect(machine?1800:4500);
-            Native.VerifyServer(pipe,machine?null:local);
+            pipe.Connect(1800);
+            Native.VerifyServer(pipe);
             var json=new JavaScriptSerializer{MaxJsonLength=65536};
             byte[] payload=Encoding.UTF8.GetBytes(json.Serialize(new{Action=action,Settings=settings,Token=token??"",Trace=trace})+"\n");
             try{
@@ -377,40 +302,29 @@ internal static class Installer {
             if(!p.WaitForExit(10000)||p.ExitCode!=0)throw new IOException("服务恢复设置失败");
         }
     }
-    static Settings Portable(string expectedVersion){
-        App.EnsureOldStopped(true);
-        if(!Native.ServiceAbsent())throw new InvalidOperationException("已有后台，请使用后台更新");
-        var s=Store.Read(false);
-        if(s.AccountVersion!=expectedVersion||String.IsNullOrEmpty(expectedVersion)||s.Rejected||!s.Remember||String.IsNullOrEmpty(s.User)||String.IsNullOrEmpty(s.Password))
-            throw new InvalidOperationException("账号已改变或尚未保存");
-        s.Automatic=true;
-        s.ManualStop=false; // Installing auto-connect explicitly resumes this account.
-        return s;
-    }
-    internal static void Install(string expectedVersion,Guid id) {
+    internal static void Install(string owner) {
         RequireAdministrator();
-        var s=Portable(expectedVersion);
+        App.EnsureOldStopped(true);
+        if(owner!=WindowsIdentity.GetCurrent().User.Value||!Native.ServiceAbsent())throw new UnauthorizedAccessException("请使用当前账号安装");
+        var s=Store.Read(false);
+        string revision=s.AccountVersion;
+        s.OwnerSid=owner;
+        s.Automatic=false;
+        if(String.IsNullOrEmpty(revision))s.AccountVersion=Guid.NewGuid().ToString("D");
         SecureDirectory(App.Root,s.OwnerSid,false);
         bool registered=false;
         try{
             SecureDirectory(App.Bin,s.OwnerSid,false);SecureDirectory(App.Data,s.OwnerSid,true);SecureDirectory(Journal.Folder(true),s.OwnerSid,true);
             App.ExtractCore(App.Bin);
             File.WriteAllText(Owner,s.OwnerSid,Encoding.ASCII);
-            using(var ready=EventWaitHandle.OpenExisting(App.Signal(id,"prepared"),EventWaitHandleRights.Modify))
-            using(var released=EventWaitHandle.OpenExisting(App.Signal(id,"released"),EventWaitHandleRights.Synchronize)){
-                ready.Set();
-                if(!released.WaitOne(45000))throw new IOException("便携模式未交接");
-            }
-            // An in-flight login may update the refusal/cooldown without
-            // changing AccountVersion. Only migrate the quiescent snapshot.
-            Store.Bootstrap(Portable(expectedVersion));
+            Store.Bootstrap(s);
             Native.Install(Executable);registered=true;
             Recovery("failure "+App.ServiceName+" reset= 86400 actions= restart/5000/restart/30000/restart/60000");
             Recovery("failureflag "+App.ServiceName+" 1");
             using(var service=new ServiceController(App.ServiceName)){
                 service.Start();Updater.WaitReady(service,true);
             }
-            Store.RetirePortable(expectedVersion);
+            if(!String.IsNullOrEmpty(revision))Store.RetirePortable(revision);
         }catch{
             if(registered){using(var svc=new ServiceController(App.ServiceName))Updater.Stop(svc);Native.Remove();}
             Cleanup();throw;
@@ -439,12 +353,8 @@ internal static class Installer {
 internal static class Native {
     [DllImport("kernel32.dll")]static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
     [DllImport("advapi32.dll")]static extern bool QueryServiceStatusEx(IntPtr service,int level,[Out]uint[] status,int size,out int needed);
-    internal static void VerifyServer(NamedPipeClientStream pipe,Process local){
+    internal static void VerifyServer(NamedPipeClientStream pipe){
         uint pid;int needed;var status=new uint[9];
-        if(local!=null){
-            if(local.HasExited||!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid)||pid==0||pid!=(uint)local.Id||local.HasExited)throw new UnauthorizedAccessException();
-            return;
-        }
         var manager=OpenSCManager(null,null,1);var svc=OpenService(manager,App.ServiceName,4);
         try{
             if(svc==IntPtr.Zero||!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid)||pid==0||

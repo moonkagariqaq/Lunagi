@@ -353,24 +353,15 @@ internal sealed partial class MainWindow:Window {
          catch{Notify("无法保存设置，请检查后台或关闭旧版服务");return false;}
         finally{busy=false;}
     }
-    // A first install is a separate, explicitly confirmed operation. Never
-    // record automatic startup in a portable profile, including on UAC denial.
-    static bool AccountOptions(Settings s,bool save,bool automatic,bool hasService){
-        s.Remember=save;
-        s.Automatic=save&&automatic&&hasService;
-        return save&&automatic&&!hasService;
-    }
     async void ApplyAccount(string name,string password,bool save,bool automatic,bool connect){
         if(busy||demo)return;
         var s=Clone(cfg);s.User=name;s.Password=password;
-        bool request=AccountOptions(s,save,automatic,installed);
+        s.Remember=save;s.Automatic=save&&automatic;
         s.OwnerSid=System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
         if(!await SaveUser(s))return;
         cfg=s;user.Text=s.User;pass.Password=s.Password;remember=s.Remember;loginAuto=s.Automatic;
         if(drawer)CloseDrawer();
-        if(request&&snap.State!="rejected"){InstallPrompt(connect);return;}
         if(connect)Command(true);else Go(page);
-        if(request)Notify("请先手动连接成功，再到设置开启开机自动连接");
         else if(!connect)Notify(name==""?"已忘记账号":"已保存，下次连接生效");
     }
     void Login(){
@@ -520,10 +511,6 @@ internal sealed partial class MainWindow:Window {
     async void ToggleAuto(){
         if(busy||demo)return;
         if(!cfg.Remember||cfg.Password==""||cfg.User==""){ShowAccount();Notify("请先填写账号并记住密码");return;}
-        if(!installed){
-            if(snap.State=="rejected"){Notify("请先核对账号并连接成功");return;}
-            InstallPrompt(false);return;
-        }
         if(snap.Version!=App.Release){Go("服务");Notify("请先检查后台版本");return;}
         var s=Clone(cfg);s.Automatic=!cfg.Automatic;
         if(!await SaveUser(s))return;
@@ -664,31 +651,6 @@ internal sealed partial class MainWindow:Window {
                 }catch{Notify("部分缓存未清理，请检查文件权限");}
             }));
     }
-    void InstallPrompt(bool connect){
-        // Show the prompt on a settings page so connection updates cannot dismiss it.
-        Go("设置");
-        Confirm("将请求管理员权限，安装开机后台并保存加密凭据。后台可在登录 Windows 前认证，安装成功后会重新连接。采用 HTTP，无法核实服务器身份。请先关闭旧版自动认证。可在设置中移除，期间可能断网。",InstallAuto);
-        if(connect)Row("仅本次连接，不安装后台","\uE701",()=>{Go("连接");Command(true);});
-    }
-    async void InstallAuto(){
-        if(busy||installed||!cfg.Remember||cfg.Password==""||cfg.User==""||snap.State=="rejected")return;
-        busy=true;
-        try{
-            var s=Clone(cfg);s.Automatic=true;
-            App.EnsureOldStopped(true);
-            Notify("正在切换到开机后台");
-            if(!await Task.Run(()=>App.InstallFromUI(s))){
-                installed=App.Installed;
-                Notify(installed?"安装未完成，请检查后台服务":"开机后台未启用，可手动连接");return;
-            }
-            installed=App.Installed;
-            if(!installed){Notify("未找到后台服务");return;}
-            cfg=s;loginAuto=true;
-            try{Update(await Task.Run(()=>ControlClient.Send("status")));}
-            catch{Notify("后台已安装，暂时无法读取状态");return;}
-            Go("连接");
-        }catch(InvalidOperationException ex){Notify(ex.Message);}catch{Notify("自动连接设置未保存");}finally{busy=false;}
-    }
     void Confirm(string text,Action ok){
         scroll.ScrollToTop();body.Children.Clear();Header("确认操作",page);Add(T(text),22);
         Primary("继续",()=>{Go(page);ok();});Row("取消","\uE711",()=>Go(page));
@@ -700,7 +662,7 @@ internal sealed partial class MainWindow:Window {
                 await Task.Run(()=>p.WaitForExit());if(p.ExitCode!=0){Notify("操作未完成");return;}
             }
             installed=App.Installed;
-            if(!installed){cfg=Store.Read(false);snap=new Snapshot();user.Text="";pass.Clear();remember=loginAuto=false;}
+            if(!installed){busy=false;quit=true;Close();return;}
             else Update(await Task.Run(()=>ControlClient.Send("status")));
             Go("设置");Notify("后台设置已更新");
         }catch{Notify("已取消或操作未完成");}finally{busy=false;}
@@ -713,7 +675,7 @@ internal sealed partial class MainWindow:Window {
             if(File.Exists(Path.Combine(App.Bin,"update.pending")))Row("恢复上次更新","\uE895",()=>Confirm("将恢复备份并重新启动后台。",()=>Admin("--update")));
             else if(snap.Version!=App.Release)Row("更新后台","\uE895",()=>Confirm("更新会备份旧程序并短暂断网。",()=>Admin("--update")));
             if(File.Exists(Path.Combine(App.Bin,"previous.sha256"))&&!File.Exists(Path.Combine(App.Bin,"update.pending")))Row("回退上次更新","\uE895",()=>Confirm("将使用校验通过的上次后台，期间可能断网。",()=>Admin("--rollback")));
-            Row("移除开机后台","\uE74D",()=>Confirm("将停止当前连接并删除此候选的后台、账号和连接记录。旧版保持不变。",()=>Admin("--remove-auto")));
+            Row("移除开机后台","\uE74D",()=>Confirm("将停止当前连接并删除此候选的后台、账号和连接记录。界面将退出，下次使用需重新安装。",()=>Admin("--remove-auto")));
         }
     }
     internal static bool Welcome(){
@@ -826,7 +788,7 @@ internal sealed partial class MainWindow:Window {
         var previous=snap;
         try{
             string token=previous.LogToken;
-            var next=installed||ControlClient.HasLocal?await Task.Run(()=>ControlClient.ReadStatus(installed,token)):new Snapshot();
+            var next=await Task.Run(()=>ControlClient.Send("status",null,token));
             if(next.Logs==null&&next.LogToken==token)next.Logs=previous.Logs;
             if(!busy&&Object.ReferenceEquals(previous,snap))Update(next);
         }catch{if(!busy&&Object.ReferenceEquals(previous,snap))Update(new Snapshot{State="error",Message="后台暂时没有响应"});}
@@ -849,7 +811,6 @@ internal sealed partial class MainWindow:Window {
     }
     void TraceError(){if(pendingTrace!=0){Journal.Gui(pendingTrace,traceConnecting,"command_error",Elapsed(traceClock));pendingTrace=0;}}
     void Open(){Show();WindowState=WindowState.Normal;Activate();}
-    async void Power(object sender,PowerModeChangedEventArgs e){if(e.Mode==PowerModes.Resume&&ControlClient.HasLocal)try{await Task.Run(()=>ControlClient.Send("check"));}catch{}}
     void Personal(object sender,UserPreferenceChangedEventArgs e){if(theme=="系统")Dispatcher.BeginInvoke(new Action(()=>{bool was=dark;Palette();if(was!=dark)Go(page,true);}));}
     internal MainWindow(Settings incoming,bool preview=false){
         demo=preview;installed=!demo&&App.Installed;cfg=incoming??Store.Read();
@@ -903,9 +864,9 @@ internal sealed partial class MainWindow:Window {
         delay.Tick+=delegate{delay.Stop();Quick();};
         tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Right)Quick();else delay.Start();};
         tray.DoubleClick+=delegate{delay.Stop();quick.IsOpen=false;Open();};
-        SystemEvents.PowerModeChanged+=Power;SystemEvents.UserPreferenceChanged+=Personal;
+        SystemEvents.UserPreferenceChanged+=Personal;
         Closing+=(s,e)=>{if(busy||!quit){quit=false;e.Cancel=true;Hide();}};
-        Closed+=delegate{tick.Stop();hide.Stop();delay.Stop();quick.IsOpen=false;SystemEvents.PowerModeChanged-=Power;SystemEvents.UserPreferenceChanged-=Personal;tray.Dispose();if(badge!=null)badge.Dispose();appIcon.Dispose();/* Local engine observes this GUI process handle, then logs out. */};
+        Closed+=delegate{tick.Stop();hide.Stop();delay.Stop();quick.IsOpen=false;SystemEvents.UserPreferenceChanged-=Personal;tray.Dispose();if(badge!=null)badge.Dispose();appIcon.Dispose();};
         IsVisibleChanged+=delegate{RefreshCadence();};
         StateChanged+=delegate{RefreshCadence();};
         tick.Tick+=async delegate{await Poll();};

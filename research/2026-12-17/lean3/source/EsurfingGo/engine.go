@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const release = "single-14-lean3"
+const release = "minimal-1"
 
 // One bounded POST. A timeout is never a server acknowledgement.
 const logoutBudget = 1500 * time.Millisecond

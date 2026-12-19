@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/Microsoft/go-winio"
@@ -42,27 +41,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) == 3 && os.Args[1] == "--foreground" {
-		pid, err := strconv.ParseUint(os.Args[2], 10, 32)
-		if err != nil || pid == 0 {
-			os.Exit(2)
-		}
-		h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
-		if err != nil {
-			os.Exit(3)
-		}
-		defer windows.CloseHandle(h)
-		host, err := startHost(false, false, fmt.Sprintf("Local.%d", pid))
-		if err != nil {
-			os.Exit(4)
-		}
-		go func() { _, _ = windows.WaitForSingleObject(h, windows.INFINITE); host.cancel() }()
-		<-host.ctx.Done()
-		if !host.close() {
-			os.Exit(5)
-		}
-		return
-	}
 	os.Exit(2)
 }
 
@@ -71,7 +49,7 @@ func (service) Execute(args []string, control <-chan svc.ChangeRequest, send cha
 	send <- svc.Status{State: svc.StartPending, WaitHint: 15000}
 	reason, _ := svc.DynamicStartReason()
 	boot := reason&(svc.StartReasonAuto|svc.StartReasonDelayedAuto) != 0 && reason&svc.StartReasonRestartOnFailure == 0
-	h, err := startHost(true, boot, "Control")
+	h, err := startHost(boot)
 	if err != nil {
 		return true, 1
 	}
@@ -140,7 +118,6 @@ func inactive(name string) bool {
 
 type host struct {
 	e                       *engine
-	local                   bool
 	ctx                     context.Context
 	cancel                  context.CancelFunc
 	wake                    chan uint32
@@ -157,8 +134,8 @@ func offerHint[T any](to chan<- T, value T) {
 	default:
 	}
 }
-func startHost(machine, boot bool, name string) (*host, error) {
-	if !inactive("LunagiWyuRC") || !machine && !inactive(serviceName) {
+func startHost(boot bool) (*host, error) {
+	if !inactive("LunagiWyuRC") {
 		return nil, errors.New("service conflict")
 	}
 	guard, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr("Global\\Lunagi.Single.Owner"))
@@ -174,28 +151,25 @@ func startHost(machine, boot bool, name string) (*host, error) {
 			windows.CloseHandle(guard)
 		}
 	}()
-	store, err := newDisk(machine)
+	store, err := newDisk()
 	if err != nil {
 		return nil, err
 	}
 	observer.Store(newDiagnostic(store.history))
-	diagnosticEvent(fmt.Sprintf("host_start machine=%t boot=%t", machine, boot))
-	e, err := newEngine(store, new(recentPeers).openCampus, machine, boot)
+	diagnosticEvent(fmt.Sprintf("host_start machine=true boot=%t", boot))
+	e, err := newEngine(store, new(recentPeers).openCampus, true, boot)
 	if err != nil {
 		return nil, err
 	}
 	// Grant the owner read/write data without FILE_CREATE_PIPE_INSTANCE in service mode.
 	right := "0x12019b"
-	if !machine {
-		right = "GA"
-	}
 	acl := "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;LS)(A;;" + right + ";;;" + store.owner + ")"
-	l, err := winio.ListenPipe(pipeRoot+name, &winio.PipeConfig{SecurityDescriptor: acl, InputBufferSize: 65536, OutputBufferSize: 65536})
+	l, err := winio.ListenPipe(pipeRoot+"Control", &winio.PipeConfig{SecurityDescriptor: acl, InputBufferSize: 65536, OutputBufferSize: 65536})
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &host{e: e, local: !machine, ctx: ctx, cancel: cancel, wake: make(chan uint32, 1), stopped: make(chan struct{}), pipe: l, singleton: guard}
+	h := &host{e: e, ctx: ctx, cancel: cancel, wake: make(chan uint32, 1), stopped: make(chan struct{}), pipe: l, singleton: guard}
 	// A DHCP change wakes a delayed retry or a stale session. The callback
 	// never mutates protocol state or performs network I/O.
 	wake := h.wake
@@ -267,11 +241,6 @@ func (h *host) exchange(c net.Conn) {
 	}
 	req.received = time.Now()
 	traceEvent(req, "pipe_received", req.received, 0)
-	if req.Action == "quit" && h.local {
-		_ = json.NewEncoder(c).Encode(snapshot{Version: release})
-		h.cancel()
-		return
-	}
 	reply := make(chan snapshot, 1)
 	ctx, cancel := context.WithTimeout(h.ctx, 4*time.Second)
 	defer cancel()
