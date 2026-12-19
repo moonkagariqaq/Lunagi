@@ -131,7 +131,7 @@ internal static class Store {
     internal static string LocalRoot {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Lunagi-Single");}}
     internal static string LocalFile {get{return Path.Combine(LocalRoot,"settings.dat");}}
     internal static string MachineFile {get{return Path.Combine(App.Data,"settings.dat");}}
-    internal static Settings Read(){return Read(App.Installed);}
+    internal static Settings Read(){return Read(true);}
     internal static Settings Read(bool machine) {
         string path=machine?MachineFile:LocalFile;
         byte[] bytes;
@@ -179,7 +179,6 @@ internal static class Store {
         }
     }
     internal static void Save(Settings s) {
-        if(App.Installed)RetirePortable(null);
         var reply=ControlClient.Send("save",s);
         if(String.IsNullOrEmpty(reply.AccountVersion))throw new InvalidDataException();
         s.AccountVersion=reply.AccountVersion;
@@ -232,7 +231,6 @@ internal sealed class Snapshot {
 }
 internal static class ControlClient {
     static readonly object gate=new object();
-    internal static string PortableCore(){lock(gate)return App.ExtractCore(Path.Combine(Store.LocalRoot,"bin"));}
     internal static Snapshot Send(string action,Settings settings=null,string token=null,int trace=0){
         lock(gate){
             if(action=="connect"&&settings!=null&&settings.Remember)

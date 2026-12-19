@@ -668,8 +668,8 @@ internal sealed partial class MainWindow:Window {
         }catch{Notify("已取消或操作未完成");}finally{busy=false;}
     }
     void ServicePage(){
-        Header(developer?"后台服务":"管理开机后台",serviceParent);Label(installed?"开机后台已安装":"本地连接");
-        Hint(installed?"关闭窗口不影响后台。"+(developer?"当前后台接口 "+snap.Version:""):"从托盘退出程序将停止连接。");
+        Header(developer?"后台服务":"管理开机后台",serviceParent);Label(installed?"后台已安装":"后台未安装");
+        Hint(installed?"关闭窗口不影响后台。"+(developer?"当前后台接口 "+snap.Version:""):"重新打开应用即可安装后台。");
         Hint("开机自动连接可在设置首页开启或关闭。");
         if(installed){
             if(File.Exists(Path.Combine(App.Bin,"update.pending")))Row("恢复上次更新","\uE895",()=>Confirm("将恢复备份并重新启动后台。",()=>Admin("--update")));

@@ -8,7 +8,7 @@ internal static class Router {
     internal static string Read(string adapter){
         try{
             string name=Convert.ToBase64String(Encoding.UTF8.GetBytes(adapter??""));
-            var run=new ProcessStartInfo(ControlClient.PortableCore(),"--read-wan "+(name==""?"-":name)){
+            var run=new ProcessStartInfo(Installer.Executable,"--read-wan "+(name==""?"-":name)){
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
             using(var child=Process.Start(run)){
                 if(!child.WaitForExit(7000)){child.Kill();return "";}
