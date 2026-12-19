@@ -107,7 +107,7 @@ type engine struct {
 	current                  profile // no account or password
 	temporary                Options
 	snap                     snapshot
-	wake, lost, bootDNSUntil time.Time
+	wake, lost time.Time
 	dnsBinding               adapter
 	failures                 int
 	stopping                 bool
@@ -134,9 +134,6 @@ func newEngine(repo repository, open opener, boot bool) (*engine, error) {
 		e.set("rejected", "登录未通过，已暂停自动提交")
 	} else if p.Automatic && p.Remember && !p.ManualStop {
 		e.snap.Desired = true
-		if boot {
-			e.bootDNSUntil = time.Now().Add(5 * time.Minute)
-		}
 		e.schedule(0)
 	}
 	return e, nil
@@ -323,7 +320,7 @@ func (e *engine) command(req request) string {
 		}
 		e.diagCommand = request{Action: req.Action, Trace: req.Trace, received: req.received}
 		if req.Action == "disconnect" {
-			e.bootDNSUntil, e.dnsBinding, e.lost = time.Time{}, adapter{}, time.Time{}
+			e.dnsBinding, e.lost = adapter{}, time.Time{}
 			diagnosticEvent(fmt.Sprintf("manual_disconnect owned_session=%t operation=%d", e.owned, e.op))
 			e.halt("idle", "正在停止连接", true)
 		}
@@ -477,22 +474,28 @@ func (e *engine) markLost() {
 		e.note("连接中断")
 	}
 }
+// Use the same bounded recovery policy at boot, service restart and after a
+// lost connection. A transient DNS failure gets at most 60 short retries.
+const quickDNSAttempts = 60
+
+func retryDelay(failures int, dns bool) time.Duration {
+	backoff := [...]int{2, 5, 12, 30, 60, 300}
+	secs := backoff[min(failures, len(backoff)-1)]
+	if dns && failures < quickDNSAttempts {
+		secs = min(secs, 5)
+	}
+	if secs >= 30 {
+		secs += rand.IntN(secs/5 + 1)
+	}
+	return time.Duration(secs) * time.Second
+}
+
 func (e *engine) fail(msg string, delay time.Duration) {
 	e.markLost()
 	e.retire(false)
 	if delay < 0 {
-		backoff := []int{2, 5, 12, 30, 60, 300}
-		secs := backoff[min(e.failures, 5)]
-		if e.dnsBinding.Index != 0 && time.Now().Before(e.bootDNSUntil) {
-			// Reuse the 5-second rung during early service startup. A resolver
-			// can recover silently. After five minutes normal backoff resumes.
-			secs = min(secs, 5)
-		}
-		if secs >= 30 {
-			secs += rand.IntN(secs/5 + 1)
-		}
-		e.failures = min(e.failures+1, 5)
-		delay = time.Duration(secs) * time.Second
+		delay = retryDelay(e.failures, e.dnsBinding.Index != 0)
+		e.failures = min(e.failures+1, quickDNSAttempts)
 	}
 	diagnosticEvent(fmt.Sprintf("rediscovery_scheduled delay_ms=%d owned=%t", delay.Milliseconds(), e.owned))
 	if delay > 0 {
@@ -587,11 +590,6 @@ func (e *engine) pauseLink() {
 
 // The worker returns a typed continuation, executed by the one owner. Results
 // cannot be dispatched as the wrong operation. No credential travels back.
-func (e *engine) awaitBinding() {
-	e.retire(false)
-	e.set("waiting", "等待网络恢复 · 网卡或地址暂不可用")
-	e.schedule(2 * time.Second)
-}
 func (e *engine) external() {
 	e.set("external", "网络已通 · 本机未认证")
 	e.probe = time.Now().Add(10 * time.Second)
@@ -608,7 +606,7 @@ func (e *engine) opened(l link, external bool, err error) {
 			previous.IP = ""
 			e.dnsBinding, e.failures = previous, 0
 		}
-		e.awaitBinding()
+		e.fail("等待网络恢复 · 网卡或地址暂不可用", 2*time.Second)
 	case err != nil || l == nil:
 		reason := "门户、协商或取票未完成"
 		if err != nil {
@@ -630,7 +628,6 @@ func (e *engine) opened(l link, external bool, err error) {
 		}
 		e.fail(reason, -1)
 	default:
-		e.bootDNSUntil = time.Time{}
 		e.snap.Network = l.Device().Name
 		if !external {
 			e.submit()
@@ -675,7 +672,7 @@ func (e *engine) submitted(period time.Duration, inferred bool, reply error, pri
 	}
 	switch {
 	case reply == errBeforeLogin:
-		e.awaitBinding()
+		e.fail("等待网络恢复 · 网卡或地址暂不可用", 2*time.Second)
 	case denied:
 		e.halt("rejected", "登录未通过，已暂停自动提交", false)
 	case reply != nil:

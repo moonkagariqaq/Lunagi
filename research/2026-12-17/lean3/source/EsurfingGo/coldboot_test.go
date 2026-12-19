@@ -125,3 +125,51 @@ func TestColdRouteLossBreaksDNSStreak(t *testing.T) {
 		}
 	})
 }
+
+func TestRetryPolicy(t *testing.T) {
+	for i := 0; i < quickDNSAttempts; i++ {
+		if d := retryDelay(i, true); d < 2*time.Second || d > 5*time.Second {
+			t.Fatal("short DNS recovery interval", i, d)
+		}
+	}
+	for _, dns := range []bool{false, true} {
+		if d := retryDelay(quickDNSAttempts, dns); d < 5*time.Minute || d > 6*time.Minute {
+			t.Fatal("persistent failure must back off", dns, d)
+		}
+	}
+}
+
+func TestDNSRecoveryAfterOnline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var opens []time.Time
+		l := &simulated{}
+		l.onProbe = func(_ context.Context, n int) observation {
+			if n == 2 || n == 3 {
+				return l.captive()
+			}
+			return observation{online: true}
+		}
+		l.onOpen = func(_ context.Context, n int) error {
+			opens = append(opens, time.Now())
+			if n >= 2 && n <= 8 {
+				return &discoveryDNSError{l.Device()}
+			}
+			return nil
+		}
+		r := run(t, newMemory(), l, false)
+		// The same service has already authenticated; no system wake or GUI.
+		advanceClock(time.Minute)
+		if st := r.state(); st.State != "online" || l.submits != 2 || len(opens) != 9 {
+			t.Fatal("unattended DNS recovery", st.State, l.submits, len(opens))
+		}
+		for i := 2; i < len(opens); i++ {
+			want := 5 * time.Second
+			if i == 2 {
+				want = 2 * time.Second
+			}
+			if gap := opens[i].Sub(opens[i-1]); gap != want {
+				t.Fatal("retry cadence", i, gap, want)
+			}
+		}
+	})
+}
