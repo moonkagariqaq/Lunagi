@@ -55,3 +55,20 @@ func TestUnchangedSavePreservesLease(t *testing.T) {
 		}
 	})
 }
+
+func TestExplicitConnectRechecksExternal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, l := newMemory(), &simulated{external: true}
+		r := run(t, m, l, true)
+		if s := r.state(); s.State != "external" || l.probes != 0 {
+			t.Fatal("expected external connection", s.State, l.probes)
+		}
+		m.fail = true // checking must not rewrite the durable profile
+		if s := r.send(request{Action: "connect"}); s.Error != "" {
+			t.Fatal(s.Error)
+		}
+		if s := r.state(); s.State != "external" || l.probes != 1 || l.submits != 0 || l.ended != 0 {
+			t.Fatal("explicit connect did not safely recheck external connectivity", s.State, l.probes, l.submits, l.ended)
+		}
+	})
+}

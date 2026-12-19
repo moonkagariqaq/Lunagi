@@ -23,14 +23,14 @@ func TestColdBootDNS(t *testing.T) {
 				return nil
 			}
 			r := run(t, newMemory(), l, true)
-			for _, d := range []time.Duration{2, 5, 12, 12, 12, 12} {
+			for _, d := range []time.Duration{2, 5, 5, 5, 5, 5} {
 				advanceClock(d * time.Second)
 			}
 			if r.state().State != "waiting" || len(tries) != 7 {
 				t.Fatal("DNS alone admitted or stale backoff", tries)
 			}
 			r.state()
-			advanceClock(12 * time.Second)
+			advanceClock(5 * time.Second)
 			st := r.state()
 			if external && (st.State != "external" || l.submits != 0) || !external && (st.State != "online" || l.submits != 1) {
 				t.Fatal(st.State, l.submits)
@@ -113,7 +113,7 @@ func TestColdRouteLossBreaksDNSStreak(t *testing.T) {
 			return &discoveryDNSError{l.Device()}
 		}
 		r := run(t, newMemory(), l, true)
-		for _, d := range []time.Duration{2, 5, 12, 12} {
+		for _, d := range []time.Duration{2, 5, 5, 5} {
 			advanceClock(d * time.Second)
 		}
 		if !strings.Contains(r.state().Message, "网卡或地址暂不可用") {

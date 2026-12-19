@@ -310,6 +310,9 @@ func (e *engine) command(req request) string {
 		// An already-durable stop needs neither another protected disk write nor
 		// a new UI trace. If the previous write failed, ManualStop stays false.
 		if e.snap.Desired == connect && (connect || e.current.ManualStop) {
+			if connect && e.snap.State == "external" {
+				e.check() // recheck immediately without claiming an external session
+			}
 			return ""
 		}
 		e.diagCommand = request{Action: req.Action, Trace: req.Trace, received: req.received}
@@ -466,9 +469,9 @@ func (e *engine) fail(msg string, delay time.Duration) {
 		backoff := []int{2, 5, 12, 30, 60, 300}
 		secs := backoff[min(e.failures, 5)]
 		if e.dnsBinding.Index != 0 && time.Now().Before(e.bootDNSUntil) {
-			// Reuse the 12-second rung during early service startup. A resolver
+			// Reuse the 5-second rung during early service startup. A resolver
 			// can recover silently. After five minutes normal backoff resumes.
-			secs = min(secs, 12)
+			secs = min(secs, 5)
 		}
 		if secs >= 30 {
 			secs += rand.IntN(secs/5 + 1)
