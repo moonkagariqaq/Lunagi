@@ -82,6 +82,7 @@ const (
 // operation and one independent egress check can be in flight. No channel
 // takes ownership of credentials except the one, authorized Submit call.
 type cycle struct {
+	handoff                                    portalSample
 	checking                                   bool
 	active                                     link
 	owned, paused, first, retiring, wantLogout bool
@@ -112,7 +113,7 @@ type engine struct {
 	stopping                 bool
 }
 
-func newEngine(repo repository, open opener, machine, boot bool) (*engine, error) {
+func newEngine(repo repository, open opener, boot bool) (*engine, error) {
 	p, err := repo.read()
 	if err != nil {
 		return nil, err
@@ -128,10 +129,10 @@ func newEngine(repo repository, open opener, machine, boot bool) (*engine, error
 	}
 	p.settings = p.safe()
 	e := &engine{repo: repo, open: open, commands: make(chan call), interfaceWake: make(chan uint32, 1), settled: make(chan func(), 2), current: p}
-	e.snap = snapshot{Version: release, Installed: machine, State: "idle", Message: "尚未连接", AccountVersion: p.AccountVersion, LogToken: uuid.NewString(), Logs: []string{}}
+	e.snap = snapshot{Version: release, Installed: true, State: "idle", Message: "尚未连接", AccountVersion: p.AccountVersion, LogToken: uuid.NewString(), Logs: []string{}}
 	if p.Rejected {
 		e.set("rejected", "登录未通过，已暂停自动提交")
-	} else if machine && p.Automatic && p.Remember && !p.ManualStop {
+	} else if p.Automatic && p.Remember && !p.ManualStop {
 		e.snap.Desired = true
 		if boot {
 			e.bootDNSUntil = time.Now().Add(5 * time.Minute)
@@ -745,10 +746,7 @@ func (e *engine) kept(start time.Time, period time.Duration, err error) {
 	}
 }
 func (e *engine) observe(o observation) {
-	if e.retiring || e.paused && o.binding != errNewBinding {
-		return
-	}
-	if e.bindingLost(o.binding) {
+	if e.retiring || (e.paused && o.binding != errNewBinding) || e.bindingLost(o.binding) {
 		return
 	}
 	if time.Since(o.finished) > observationMaxAge {
@@ -782,12 +780,10 @@ func (e *engine) observe(o observation) {
 	e.lastRedirect = last
 	switch {
 	case count >= 2:
-		handoff := e.op == none && e.running() && !e.profileChanged
-		e.fail("校园网连续要求重新认证", 0)
-		if handoff && !e.wake.After(time.Now()) {
-			e.cleanup()
-			e.start(o.portal)
+		if e.op == none && e.running() && !e.profileChanged {
+			e.handoff = o.portal
 		}
+		e.fail("校园网连续要求重新认证", 0)
 	case !e.owned && e.bad >= 2:
 		e.fail("外部连接已中断，重新核实已配置门户", -1)
 	default:
@@ -799,11 +795,19 @@ func (e *engine) observe(o observation) {
 // Run the due work and return its next deadline in one pass. Never compute a
 // deadline separately from the conditions that admit that work.
 func (e *engine) advance() (next time.Time) {
+	now := time.Now()
+	if e.paused && e.running() && e.op == none && !e.checking && !e.beat.After(now) &&
+		(now.Sub(e.lost) >= 5*time.Minute || e.profileChanged) {
+		e.fail("原会话不再适用，重新检查网络", 0)
+	}
+	// Only the very next dispatch may reuse a redirect. Cleanup clears the
+	// cycle, so a cooldown or a pending worker discards it automatically.
+	previous := e.handoff
 	e.cleanup()
 	if !e.running() {
 		return
 	}
-	now := time.Now()
+	now = time.Now()
 	due := func(at time.Time) bool {
 		if at.IsZero() {
 			return false
@@ -818,7 +822,7 @@ func (e *engine) advance() (next time.Time) {
 	}
 	if e.active == nil {
 		if e.op == none && due(e.wake) {
-			e.start(portalSample{})
+			e.start(previous)
 		}
 		return
 	}
@@ -827,11 +831,6 @@ func (e *engine) advance() (next time.Time) {
 	}
 	if e.op == none && e.owned && due(e.beat) {
 		if e.paused {
-			if time.Since(e.lost) >= 5*time.Minute || e.profileChanged {
-				e.fail("原会话不再适用，重新检查网络", 0)
-				e.cleanup()
-				return e.wake
-			}
 			e.ctx, e.cancel = context.WithCancel(context.Background())
 		}
 		l, resume := e.active, e.paused

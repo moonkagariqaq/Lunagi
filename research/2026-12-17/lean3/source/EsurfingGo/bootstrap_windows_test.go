@@ -15,7 +15,7 @@ func TestServiceFirstRun(t *testing.T) {
 	if err := d.write(p); err != nil {
 		t.Fatal(err)
 	}
-	e, err := newEngine(d, nil, true, true)
+	e, err := newEngine(d, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func TestServiceFirstRun(t *testing.T) {
 	if msg := e.command(request{Action: "save", Settings: &s}); msg != "" {
 		t.Fatal(msg)
 	}
-	e, err = newEngine(d, nil, true, true)
+	e, err = newEngine(d, nil, true)
 	if err != nil || !e.snap.Desired || e.wake.IsZero() {
 		t.Fatal("saved profile did not schedule boot login", err)
 	}

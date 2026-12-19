@@ -157,7 +157,7 @@ func startHost(boot bool) (*host, error) {
 	}
 	observer.Store(newDiagnostic(store.history))
 	diagnosticEvent(fmt.Sprintf("host_start machine=true boot=%t", boot))
-	e, err := newEngine(store, new(recentPeers).openCampus, true, boot)
+	e, err := newEngine(store, new(recentPeers).openCampus, boot)
 	if err != nil {
 		return nil, err
 	}
