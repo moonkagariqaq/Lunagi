@@ -160,7 +160,9 @@ func TestSingle8LateHTTPReply(t *testing.T) {
 		if a != "192.0.2.12:7001" {
 			t.Error("binding or endpoint changed")
 		}
-		dials.Add(1)
+		if dials.Add(1) == 2 {
+			return nil, context.DeadlineExceeded
+		}
 		return (&net.Dialer{}).DialContext(ctx, n, srv.Listener.Addr().String())
 	}})
 	if err != nil {
@@ -178,10 +180,13 @@ func TestSingle8LateHTTPReply(t *testing.T) {
 	c.states.algoID = c.session.GetAlgoID()
 	c.states.logged = true
 	c.states.ticket = "fake-ticket"
+	if result, detail := c.Term(t.Context()); result != notSent || posts.Load() != 0 || !c.states.logged {
+		t.Fatal("failed dial must preserve the session", result, detail)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	ack, detail := c.Term(ctx)
-	if ack != unconfirmed || posts.Load() != 1 || dials.Load() != 2 || detail != "HTTP=0 Error-Code=- timeout 已连接=true 已写出=true 收到首字节=false" {
+	if ack != unconfirmed || posts.Load() != 1 || dials.Load() != 3 || detail != "HTTP=0 Error-Code=- timeout 已连接=true 已写出=true 收到首字节=false" {
 		t.Fatal(ack, detail, posts.Load(), dials.Load())
 	}
 	c.resetSession()

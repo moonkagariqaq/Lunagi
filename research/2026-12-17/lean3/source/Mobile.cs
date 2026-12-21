@@ -739,7 +739,7 @@ internal sealed partial class MainWindow:Window {
     static long Elapsed(long since){return (Stopwatch.GetTimestamp()-since)*1000/Stopwatch.Frequency;}
     void Feedback(Snapshot s){
         if(pendingTrace==0)return;
-        bool end=traceConnecting?(s.Desired&&(s.State=="online"||s.State=="external")||s.State=="rejected"):(!s.Desired&&!s.Running);
+        bool end=traceConnecting?(s.Desired&&(s.State=="online"||s.State=="external")||s.State=="rejected"):(!s.Desired&&(!s.Running||s.State=="unsent"));
         if(end){Journal.Gui(pendingTrace,traceConnecting,"displayed_"+(s.State=="external"?"public_not_owned":s.State=="online"?"owned_online":s.State=="rejected"?"rejected":"stopped"),Elapsed(traceClock));pendingTrace=0;}
     }
     void Update(Snapshot next){
