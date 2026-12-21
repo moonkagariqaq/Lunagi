@@ -46,7 +46,7 @@ func (a *AESCBC) Encrypt(text string) string {
 
 func (a *AESCBC) Decrypt(hexStr string) string {
 	data, err := hexDecode(hexStr)
-	if err != nil || len(data) < 32 {
+	if err != nil || len(data) < 32 || len(data)%aes.BlockSize != 0 {
 		return ""
 	}
 	// skip first 16 bytes (IV) for each layer

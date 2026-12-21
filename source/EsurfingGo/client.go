@@ -1,390 +1,354 @@
 package main
 
 import (
-	"bufio"
+	"context"
+	"errors"
+
 	"esurfing/network"
+	"esurfing/utils"
 	"fmt"
 	"net/http"
-	"os"
+	"net/http/httptrace"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 // xmlEscape escapes special XML characters in user input.
+var xmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&apos;")
+
 func xmlEscape(s string) string {
-	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&apos;")
-	return r.Replace(s)
+	return xmlEscaper.Replace(s)
 }
 
-// Client manages the authentication lifecycle.
 type Client struct {
-	wake              chan struct{}
-	options           Options
-	states            *States
-	session           *Session
-	httpClient        *http.Client
-	keepURL           string
-	termURL           string
-	keepRetry         string
-	retryCount        int
-	nextHeartbeat     time.Time
-	heartbeatFailures int
-	lastStatus        network.ConnectivityStatus
-	statusChanged     bool
+	termLocation         string
+	confirmLegacy        func() bool
+	inferred             bool
+	states               authState
+	session              Session
+	httpClient           *http.Client
+	origin               trustedOrigin
+	legacy               network.LegacyHTTP
+	requireAddressEcho   bool // A different landing page cannot fill in a missing portal address.
+	resolveLegacyAddress func(context.Context, string) (address, source string)
+	keepURL, termURL     string
+	keepRetry            time.Duration
 }
-
-// Options holds login credentials.
 type Options struct {
-	LoginUser     string
-	LoginPassword string
-	SMSCode       string
-	SMSReader     func() string
-	DisableSMS    bool
+	LoginUser     string `json:"user"`
+	LoginPassword string `json:"password"`
+	SMSCode       string `json:"code"`
 }
 
-func NewClient(opts Options, states *States, session *Session, baseTransport ...http.RoundTripper) *Client {
-	httpClient := network.NewHTTPClient(states, baseTransport...)
-	return &Client{
-		wake:          make(chan struct{}, 1),
-		options:       opts,
-		states:        states,
-		session:       session,
-		httpClient:    httpClient,
-		lastStatus:    -1, // force first log
-		statusChanged: true,
+func (c *Client) approvedEndpoint(raw string) bool {
+	if c.legacy.Enabled() {
+		return c.legacy.Allows(raw)
 	}
+	return c.origin.allows(raw)
 }
 
-const fallbackHeartbeatSeconds = 180
-const heartbeatConfirmDelay = 15 * time.Second
-
-func configuredHeartbeatSeconds(value string) int {
-	seconds, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil || seconds < 1 || seconds > 3600 {
-		return fallbackHeartbeatSeconds
+func (c *Client) post(ctx context.Context, endpoint, encrypted string) (string, error) {
+	if c.legacy.Enabled() {
+		return c.legacy.Post(ctx, c.httpClient, endpoint, encrypted, &c.states)
 	}
-	return seconds
+	return network.PostContext(ctx, c.httpClient, endpoint, encrypted, &c.states)
 }
 
-// recordHeartbeat returns true after two consecutive failures. The caller
-// leaves the session intact so main can attempt the normal logout on exit.
-func (c *Client) recordHeartbeat(now time.Time, err error) bool {
-	if err == nil {
-		c.heartbeatFailures = 0
-		c.nextHeartbeat = now.Add(time.Duration(configuredHeartbeatSeconds(c.keepRetry)) * time.Second)
-		return false
-	}
-	c.heartbeatFailures++
-	c.nextHeartbeat = now.Add(heartbeatConfirmDelay)
-	return c.heartbeatFailures >= 2
+func (c *Client) resetSession() {
+	c.states = authState{algoID: network.InitialID}
+	c.session.Free()
+	c.termLocation = ""
+	c.inferred = false
+	c.keepURL, c.termURL, c.keepRetry = "", "", 0
 }
 
-// Run starts the main client loop.
-func (c *Client) Run() {
-	for c.states.IsRunning() {
-		if c.states.IsLogged() {
-			select {
-			case <-c.wake:
-				c.nextHeartbeat = time.Time{}
-			default:
-			}
-			if !time.Now().Before(c.nextHeartbeat) {
-				err := c.heartbeat(c.states.GetTicket())
-				if !c.states.IsRunning() {
-					return
-				}
-				if c.recordHeartbeat(time.Now(), err) {
-					report("reconnecting", "连续两次心跳失败，正在清理旧会话后自动重连。")
-					return
-				}
-				if err != nil {
-					report("checking", "校园网暂未响应，15 秒后再次确认。")
-				} else {
-					report("heartbeat", "心跳成功，连接保持中。")
-				}
-			}
-			c.pause(time.Second)
-			continue
+func (c *Client) finishLogin(ctx context.Context, stillBound func() bool, e error) error {
+	if e != nil {
+		var response *network.AuthResponseError
+		if errors.Is(e, errLoginRejected) || (errors.As(e, &response) && response.Status == 200 && response.BusinessCode != nil && *response.BusinessCode != 0) {
+			return failure("login", "server_rejected", e)
+		}
+		if errors.Is(e, errSessionEndpoint) {
+			return failure("login", "session_endpoint_unapproved", e)
+		}
+		if !c.canVerifySession(e) || !stillBound() || !c.confirmLegacy() {
+			return failure("login", "unconfirmed", e)
 		}
 
-		status := network.DetectConfigWithClient(c.httpClient, c.states, c.statusChanged)
-		c.statusChanged = status.Status != c.lastStatus
-		c.lastStatus = status.Status
-
-		switch status.Status {
-		case network.StatusSuccess:
-			if !c.states.IsLogged() && c.statusChanged {
-				report("external", "当前网络已联网，但尚未由本客户端认证。")
-			}
-			c.pause(10 * time.Second)
-
-		case network.StatusRequireAuthorization:
-			c.states.SetLogged(false)
-			// Apply detected config to states
-			c.states.SetAuthURL(status.AuthURL)
-			c.states.SetTicketURL(status.TicketURL)
-			c.states.SetUserIP(status.UserIP)
-			c.states.SetAcIP(status.AcIP)
-			if status.SchoolID != "" {
-				c.states.SetSchoolID(status.SchoolID)
-			}
-			if status.Domain != "" {
-				c.states.SetDomain(status.Domain)
-			}
-			if status.Area != "" {
-				c.states.SetArea(status.Area)
-			}
-			if len(status.ExtraCfgURL) > 0 {
-				c.states.SetExtraCfgURL(status.ExtraCfgURL)
-			}
-			c.authorization()
-			if !c.states.IsLogged() && c.states.IsRunning() {
-				c.pause(30 * time.Second)
-			}
-			c.statusChanged = true // force log after auth attempt
-
-		case network.StatusRequestError:
-			if status.Message != "" {
-				report("error", "未识别校园网出口，请检查路由器 WAN IP。")
-			} else {
-				report("error", "认证入口暂时不可用。")
-			}
-			return
+		if !stillBound() {
+			return failure("binding", "changed", nil)
 		}
+		if c.keepURL == "" {
+			c.keepURL = c.states.AuthURL
+		}
+		if !c.approvedEndpoint(c.keepURL) {
+			return failure("login", "session_endpoint_unapproved", e)
+		}
+
+		if err := c.heartbeat(ctx, c.states.ticket); err != nil {
+			return failure("heartbeat", "online_session_unconfirmed", err)
+		}
+		c.inferred = true
+
 	}
+	c.states.logged = true
+	return nil
 }
 
-func (c *Client) pause(d time.Duration) {
-	deadline := time.Now().Add(d)
-	for c.states.IsRunning() && time.Now().Before(deadline) {
-		select {
-		case <-c.wake:
-			if c.states.IsLogged() {
-				c.nextHeartbeat = time.Time{}
-			}
-			return
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
+var errLoginRejected = errors.New("login rejected")
+var errSessionEndpoint = errors.New("session endpoint unapproved")
 
-func (c *Client) authorization() {
-	var code string
-	if c.options.DisableSMS {
-		code = ""
-	} else if strings.TrimSpace(c.options.SMSCode) == "" {
-		code = c.checkSMSVerify()
-	} else {
-		code = c.options.SMSCode
+func (c *Client) login(ctx context.Context, opts Options) error {
+	code := opts.SMSCode
+	verify := ""
+	if strings.TrimSpace(code) != "" {
+		verify = "<code>" + xmlEscape(code) + "</code>"
 	}
 
-	if !c.states.IsRunning() {
-		return
-	}
-	report("status", "正在建立加密认证会话……")
-
-	c.initSession()
-	if !c.session.IsInitialized() {
-		report("error", "无法初始化认证加密算法；本版本可能不兼容服务器。")
-		c.states.SetRunning(false)
-		return
-	}
-
-	c.retryCount = 0
-
-	ticket, err := c.getTicket()
-	if err != nil {
-		publicFailure("获取认证票据", err)
-		c.states.SetRunning(false)
-		return
-	}
-	c.states.SetTicket(ticket)
-
-	if err := c.login(code); err != nil {
-		if strings.HasPrefix(err.Error(), "response-code: ") {
-			report("rejected", "服务器拒绝登录，请核对账号、出口地址或旧会话。")
-		} else {
-			publicFailure("登录", err)
-		}
-		c.states.SetRunning(false)
-		return
-	}
-
-	if c.keepURL == "" {
-		report("error", "服务器未返回心跳地址，登录未通过。")
-		c.session.Free()
-		c.states.SetRunning(false)
-		return
-	}
-
-	c.recordHeartbeat(time.Now(), nil)
-	c.states.SetLogged(true)
-	report("online", "认证成功，正在维持校园网连接。")
-	if seconds, err := strconv.Atoi(c.keepRetry); err == nil {
-		report("status", fmt.Sprintf("服务器要求每 %d 秒发送心跳。", seconds))
-	}
-}
-
-func (c *Client) checkSMSVerify() string {
-	extraCfg := c.states.GetExtraCfgURL()
-	if network.CheckVerifyCodeStatus(c.states, c.httpClient, c.options.LoginUser, extraCfg) &&
-		network.GetVerifyCode(c.states, c.httpClient, c.options.LoginUser, extraCfg) {
-		if c.options.SMSReader != nil {
-			return c.options.SMSReader()
-		}
-		reader := bufio.NewReader(os.Stdin)
-		for {
-			fmt.Print("Input Code: ")
-			input, _ := reader.ReadString('\n')
-			code := strings.TrimSpace(input)
-			if code != "" {
-				return code
-			}
-		}
-	}
-	return ""
-}
-
-func (c *Client) initSession() {
-	body, err := network.PostRaw(c.httpClient, c.states.GetTicketURL(), c.states.GetAlgoID(), c.states)
-	if err != nil {
-		return
-	}
-	c.session.Initialize(body)
-	if c.session.IsInitialized() {
-		c.states.SetAlgoID(c.session.GetAlgoID())
-	}
-}
-
-func (c *Client) getTicket() (string, error) {
-	for {
-		ticket, err := c.getTicketAttempt()
-		if err == nil {
-			return ticket, nil
-		}
-		if (!strings.Contains(err.Error(), "empty ticket") && !strings.Contains(err.Error(), "server-code 1")) || !c.session.NextCipher() {
-			return "", err
-		}
-	}
-}
-
-func (c *Client) getTicketAttempt() (string, error) {
-	curTime := time.Now().Format("2006-01-02 15:04:05")
-	payload := fmt.Sprintf(
-		`<?xml version="1.0" encoding="utf-8"?>
+	payload := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <request>
-    <user-agent>%s</user-agent>
-    <client-id>%s</client-id>
-    <local-time>%s</local-time>
-    <host-name>%s</host-name>
-    <ipv4>%s</ipv4>
-    <ipv6></ipv6>
-    <mac>%s</mac>
-    <ostag>%s</ostag>
-    <gwip>%s</gwip>
-</request>
-`,
-		UserAgent,
-		c.states.GetClientID(),
-		curTime,
-		HostName,
-		c.states.GetUserIP(),
-		c.states.GetMacAddress(),
-		HostName,
-		c.states.GetAcIP(),
-	)
-
-	encrypted, err := c.session.Encrypt(payload)
-	if err != nil {
-		return "", fmt.Errorf("encrypt ticket payload: %w", err)
-	}
-
-	data, err := network.Post(c.httpClient, c.states.GetTicketURL(), encrypted, c.states, nil)
-	if err != nil {
-		return "", err
-	}
-	report("diagnostic", fmt.Sprintf("票据响应：%d 字节", len(data)))
-	data = strings.TrimSpace(data)
-
-	decrypted, err := c.session.Decrypt(data)
-	if err != nil {
-		return "", fmt.Errorf("decrypt ticket response: %w", err)
-	}
-	report("diagnostic", fmt.Sprintf("解密结果：%d 字节，XML=%v", len(decrypted), strings.Contains(decrypted, "<")))
-
-	ticket := extractXMLTag(decrypted, "ticket")
-	if ticket == "" {
-		respCode := extractXMLTag(decrypted, "response-code")
-		respMsg := extractXMLTag(decrypted, "response-msg")
-		return "", fmt.Errorf("empty ticket, response-code: %s, msg: %s", respCode, respMsg)
-	}
-	return ticket, nil
-}
-
-func (c *Client) login(code string) error {
-	c.keepURL = ""
-	c.termURL = ""
-	curTime := time.Now().Format("2006-01-02 15:04:05")
-	var codeTag string
-	if code != "" {
-		codeTag = fmt.Sprintf("    <code>%s</code>\n", xmlEscape(code))
-	}
-
-	payload := fmt.Sprintf(
-		`<?xml version="1.0" encoding="utf-8"?>
-<request>
-    <user-agent>%s</user-agent>
+    <user-agent>`+network.UserAgent+`</user-agent>
     <client-id>%s</client-id>
     <ticket>%s</ticket>
     <local-time>%s</local-time>
     <userid>%s</userid>
     <passwd>%s</passwd>
-%s</request>
-`,
-		UserAgent,
-		c.states.GetClientID(),
-		c.states.GetTicket(),
-		curTime,
-		xmlEscape(c.options.LoginUser),
-		xmlEscape(c.options.LoginPassword),
-		codeTag,
+    %s
+</request>`,
+		c.states.clientID,
+		xmlEscape(c.states.ticket),
+		utils.GetTime(),
+		xmlEscape(opts.LoginUser),
+		xmlEscape(opts.LoginPassword),
+		verify,
 	)
 
+	d := &network.AuthResponseError{}
+	fail := func(reason string, cause error) error { d.Reason = reason; d.Cause = cause; return d }
 	encrypted, err := c.session.Encrypt(payload)
 	if err != nil {
-		return fmt.Errorf("encrypt login payload: %w", err)
+		return fail("encrypt_failed", nil)
 	}
-
-	data, err := network.Post(c.httpClient, c.states.GetAuthURL(), encrypted, c.states, nil)
+	data, err := c.post(network.TraceResponse(ctx, d), c.states.AuthURL, encrypted)
 	if err != nil {
-		return err
+		var response *network.AuthResponseError
+		if errors.As(err, &response) {
+			return err
+		}
+		return fail("post_refused", nil)
 	}
-
-	decrypted, err := c.session.Decrypt(data)
+	decrypted, err := c.session.Decrypt(strings.TrimSpace(data))
 	if err != nil {
-		return fmt.Errorf("decrypt login response: %w", err)
+		return fail("decrypt_failed", nil)
 	}
-	responseCode := extractXMLTag(decrypted, "response-code")
-	if responseCode != "" && responseCode != "0" {
-		return fmt.Errorf("response-code: %s", responseCode)
+	reply, e := parseReply(strings.TrimPrefix(decrypted, "\uFEFF"))
+	if e != nil {
+		return fail("invalid_xml", nil)
 	}
-
-	c.keepURL = extractXMLTag(decrypted, "keep-url")
-	c.termURL = extractXMLTag(decrypted, "term-url")
-	c.keepRetry = extractXMLTag(decrypted, "keep-retry")
-	if c.keepRetry == "" {
-		c.keepRetry = "180"
+	if n, err := strconv.Atoi(reply.Code); err == nil && n >= 0 && n <= 99999 {
+		d.XMLCode = &n
+	}
+	if reply.Code != "" && reply.Code != "0" {
+		return fail("xml_rejected", errLoginRejected)
+	}
+	// Follow the C client's session pinning rule. Never contact a
+	// different node advertised by an unauthenticated login response.
+	pinnedKeep := false
+	if c.legacy.Enabled() && d.Status == 200 && d.BusinessCode != nil && *d.BusinessCode == 0 {
+		auth, err := url.Parse(c.states.AuthURL)
+		if err == nil && c.legacy.Allows(auth.String()) && auth.EscapedPath() == "/auth.cgi" {
+			pin := func(kind, raw string) string {
+				if raw == "" || c.legacy.Allows(raw) {
+					return raw
+				}
+				label := "invalid"
+				u, parseErr := url.Parse(raw)
+				if parseErr == nil && u.User == nil {
+					switch {
+					case u.Host == "" && u.Scheme == "":
+						label = "relative"
+					case u.Hostname() != auth.Hostname():
+						label = "different_host"
+					case u.Scheme != auth.Scheme:
+						label = "different_scheme"
+					case u.Port() != auth.Port():
+						label = "different_port"
+					}
+				}
+				if kind == "term" {
+					c.termLocation = label + "_pinned"
+				}
+				// Keep relative operator path and query only when resolution stays on the pinned authority.
+				if kind == "term" && label == "relative" && strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
+					if u.Fragment == "" && u.EscapedPath() == "/term.cgi" {
+						resolved := auth.ResolveReference(u)
+						if c.legacy.Allows(resolved.String()) {
+							c.termLocation = "relative_same_origin"
+							return resolved.String()
+						}
+					}
+				}
+				return (&url.URL{Scheme: auth.Scheme, Host: auth.Host, Path: "/" + kind + ".cgi"}).String()
+			}
+			keep := pin("keep", reply.Keep)
+			pinnedKeep = keep != reply.Keep
+			reply.Keep, reply.Term = keep, pin("term", reply.Term)
+		}
+	}
+	if reply.Keep != "" && !c.approvedEndpoint(reply.Keep) {
+		return fail("keep_origin", errSessionEndpoint)
+	}
+	if reply.Term != "" && !c.approvedEndpoint(reply.Term) {
+		return fail("term_origin", errSessionEndpoint)
+	}
+	if reply.Keep == "" && !c.legacy.Enabled() {
+		return fail("missing_keep_url", errSessionEndpoint)
+	}
+	c.keepURL, c.termURL, c.keepRetry = reply.Keep, reply.Term, heartbeatInterval(reply.KeepRetry)
+	if reply.Code == "" {
+		if reply.HasCode {
+			return fail("empty_response_code", nil)
+		}
+		return fail("missing_response_code", nil)
+	}
+	if pinnedKeep {
+		return fail("pinned_keep_pending", nil)
+	}
+	if reply.Keep == "" {
+		return fail("missing_keep_url", nil)
 	}
 	return nil
 }
 
-func (c *Client) heartbeat(ticket string) error {
-	curTime := time.Now().Format("2006-01-02 15:04:05")
-	payload := fmt.Sprintf(
-		`<?xml version="1.0" encoding="utf-8"?>
+func heartbeatInterval(value string) time.Duration {
+	n, e := strconv.Atoi(value)
+	if e != nil || n < 1 || n > 3600 {
+		return 0
+	}
+	return time.Duration(n) * time.Second
+}
+
+func (c *Client) heartbeat(ctx context.Context, ticket string) error {
+	payload := c.sessionPayload(ticket)
+	decrypted, err := c.exchange(ctx, c.keepURL, payload, "heartbeat")
+	if err != nil {
+		return err
+	}
+	reply, e := parseReply(decrypted)
+	if e != nil || (reply.Code != "" && reply.Code != "0") {
+		return fmt.Errorf("invalid heartbeat")
+	}
+	interval := reply.Interval
+	if interval == "" {
+		interval = reply.KeepRetry
+	}
+	if d := heartbeatInterval(interval); d != 0 {
+		c.keepRetry = d
+		return nil
+	}
+	if reply.Code == "0" && interval == "" {
+		return nil
+	}
+	return fmt.Errorf("unconfirmed heartbeat")
+}
+
+// Acknowledgement concerns the owned session only. It is NOT evidence of Internet loss.
+type logoutResult string
+
+const (
+	unconfirmed  logoutResult = "注销未确认"
+	acknowledged logoutResult = "注销请求已获确认"
+)
+
+func (c *Client) Term(ctx context.Context) (logoutResult, string) {
+	if !c.states.logged || c.termURL == "" {
+		return unconfirmed, "未发送：无有效会话或注销地址"
+	}
+	encrypted, err := c.session.Encrypt(c.sessionPayload(c.states.ticket))
+	if err != nil {
+		return unconfirmed, "加密未完成"
+	}
+	// Retire the protocol client's idle socket, not its pinned transport
+	// or interface binding. Do not replay a POST with an unknown outcome.
+	c.httpClient.CloseIdleConnections()
+	var connected, written, firstByte atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		WroteRequest: func(i httptrace.WroteRequestInfo) {
+			if i.Err == nil {
+				written.Store(true)
+			}
+		},
+		GotFirstResponseByte: func() { firstByte.Store(true) },
+	})
+	trace := &network.AuthResponseError{}
+	data, e := c.post(network.TraceResponse(ctx, trace), c.termURL, encrypted)
+	if e != nil {
+		var d *network.AuthResponseError
+		if !errors.As(e, &d) {
+			return unconfirmed, "请求未完成"
+		}
+		if !c.legacy.Enabled() || !d.EmptySuccess {
+			detail := logoutTrace(d, d.Reason)
+			if d.Status == 0 {
+				// Observed milestones only. A local write is not proof of receipt.
+				detail += fmt.Sprintf(" 已连接=%t 已写出=%t 收到首字节=%t", connected.Load(), written.Load(), firstByte.Load())
+			}
+			return unconfirmed, detail
+		}
+		trace = d
+	} else {
+		plain, e := c.session.Decrypt(strings.TrimSpace(data))
+		if e != nil {
+			return unconfirmed, logoutTrace(trace, "decrypt_failed")
+		}
+		reply, err := parseReply(plain)
+		if err != nil || reply.Code == "" {
+			return unconfirmed, logoutTrace(trace, "invalid_xml")
+		}
+		if reply.Code != "0" {
+			return unconfirmed, logoutTrace(trace, "xml_rejected")
+		}
+	}
+	c.resetSession()
+	return acknowledged, logoutTrace(trace, "ack")
+}
+
+// These are local classifications, not raw network values or errors.
+func logoutTrace(d *network.AuthResponseError, category string) string {
+	switch category {
+	case "timeout", "cancelled", "transport_failed", "connection_closed", "empty_body", "ambiguous_header", "http_status", "server_rejected", "body_read_failed", "decrypt_failed", "invalid_xml", "xml_rejected", "ack":
+	default:
+		category = "unconfirmed"
+	}
+	code := "-"
+	if d.BusinessCode != nil && *d.BusinessCode >= 0 && *d.BusinessCode <= 99999 {
+		code = strconv.Itoa(*d.BusinessCode)
+	}
+	return fmt.Sprintf("HTTP=%d Error-Code=%s %s", d.Status, code, category)
+}
+
+// d8237e4 falls back to the pinned auth URL for a ticket-only heartbeat.
+// A successful internet probe alone never establishes session ownership.
+func (c *Client) canVerifySession(err error) bool {
+	var d *network.AuthResponseError
+	if !c.legacy.Enabled() || c.confirmLegacy == nil || !errors.As(err, &d) || d.Status != 200 || (d.BusinessCode != nil && *d.BusinessCode != 0) {
+		return false
+	}
+	switch d.Reason {
+	case "pinned_keep_pending", "missing_response_code", "missing_keep_url", "empty_body", "decrypt_failed", "invalid_xml":
+		return true
+	}
+	return false
+}
+
+func (c *Client) sessionPayload(ticket string) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <request>
-    <user-agent>%s</user-agent>
+    <user-agent>`+network.UserAgent+`</user-agent>
     <client-id>%s</client-id>
     <local-time>%s</local-time>
     <host-name>%s</host-name>
@@ -393,104 +357,30 @@ func (c *Client) heartbeat(ticket string) error {
     <ipv6></ipv6>
     <mac>%s</mac>
     <ostag>%s</ostag>
-</request>
-`,
-		UserAgent,
-		c.states.GetClientID(),
-		curTime,
+</request>`,
+		c.states.clientID,
+		utils.GetTime(),
 		HostName,
-		c.states.GetUserIP(),
-		ticket,
-		c.states.GetMacAddress(),
+		c.states.UserIP,
+		xmlEscape(ticket),
+		c.states.macAddress,
 		HostName,
 	)
 
-	encrypted, err := c.session.Encrypt(payload)
-	if err != nil {
-		return err
-	}
-	targetURL := c.keepURL
-	if targetURL == "" {
-		targetURL = c.states.GetAuthURL()
-	}
-	data, err := network.Post(c.httpClient, targetURL, encrypted, c.states, nil)
-	if err != nil {
-		return err
-	}
-	decrypted, err := c.session.Decrypt(data)
-	if err != nil {
-		return err
-	}
-	code := extractXMLTag(decrypted, "response-code")
-	if code != "" && code != "0" {
-		return fmt.Errorf("response-code: %s", code)
-	}
-	interval := extractXMLTag(decrypted, "interval")
-	if interval == "" && code == "0" {
-		interval = extractXMLTag(decrypted, "keep-retry")
-	}
-	seconds, err := strconv.Atoi(interval)
-	if err != nil || seconds < 1 || seconds > 3600 {
-		return fmt.Errorf("invalid heartbeat interval")
-	}
-	c.keepRetry = interval
-	return nil
 }
 
-func (c *Client) Term() {
-	if c.termURL == "" {
-		return
-	}
-	curTime := time.Now().Format("2006-01-02 15:04:05")
-	payload := fmt.Sprintf(
-		`<?xml version="1.0" encoding="utf-8"?>
-<request>
-    <user-agent>%s</user-agent>
-    <client-id>%s</client-id>
-    <local-time>%s</local-time>
-    <host-name>%s</host-name>
-    <ipv4>%s</ipv4>
-    <ticket>%s</ticket>
-    <ipv6></ipv6>
-    <mac>%s</mac>
-    <ostag>%s</ostag>
-</request>
-`,
-		UserAgent,
-		c.states.GetClientID(),
-		curTime,
-		HostName,
-		c.states.GetUserIP(),
-		c.states.GetTicket(),
-		c.states.GetMacAddress(),
-		HostName,
-	)
+func (c *Client) exchange(ctx context.Context, endpoint, payload, phase string) (string, error) {
 	encrypted, err := c.session.Encrypt(payload)
 	if err != nil {
-		return
+		return "", fmt.Errorf("encrypt %s payload: %w", phase, err)
 	}
-	_, _ = network.Post(c.httpClient, c.termURL, encrypted, c.states, nil)
-}
-
-// extractXMLTag is a simple XML tag value extractor that also strips CDATA wrappers.
-func extractXMLTag(xml, tag string) string {
-	startTag := "<" + tag + ">"
-	endTag := "</" + tag + ">"
-	start := strings.Index(xml, startTag)
-	if start == -1 {
-		return ""
+	data, err := c.post(ctx, endpoint, encrypted)
+	if err != nil {
+		return "", err
 	}
-	start += len(startTag)
-	end := strings.Index(xml[start:], endTag)
-	if end == -1 {
-		return ""
+	decrypted, err := c.session.Decrypt(strings.TrimSpace(data))
+	if err != nil {
+		return "", fmt.Errorf("decrypt %s response: %w", phase, err)
 	}
-	val := xml[start : start+end]
-	// Strip CDATA wrapper if present
-	const cdataPrefix = "<![CDATA["
-	const cdataSuffix = "]]>"
-	if strings.HasPrefix(val, cdataPrefix) && strings.HasSuffix(val, cdataSuffix) {
-		val = val[len(cdataPrefix) : len(val)-len(cdataSuffix)]
-	}
-	return val
+	return decrypted, nil
 }

@@ -8,6 +8,8 @@
 settings.*
 status.json
 artifacts/
+build/
+preview/
 bin/
 obj/
 .vs/

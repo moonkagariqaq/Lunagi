@@ -1,104 +1,93 @@
 package network
 
 import (
-	"bytes"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
 
-type testState struct {
-	clientID string
-	algoID   string
-	schoolID string
-	domain   string
-	area     string
-}
+type testState struct{}
 
-func (s *testState) GetClientID() string { return s.clientID }
-func (s *testState) GetAlgoID() string   { return s.algoID }
-func (s *testState) GetSchoolID() string { return s.schoolID }
-func (s *testState) GetDomain() string   { return s.domain }
-func (s *testState) GetArea() string     { return s.area }
-func (s *testState) SetArea(v string)    { s.area = v }
-func (s *testState) SetSchoolID(v string) {
-	s.schoolID = v
-}
-func (s *testState) SetDomain(v string) { s.domain = v }
+func (*testState) GetClientID() string { return "fixture" }
+func (*testState) GetAlgoID() string   { return InitialID }
+func (*testState) GetSchoolID() string { return "" }
+func (*testState) GetDomain() string   { return "" }
+func (*testState) GetArea() string     { return "" }
+func (*testState) SetArea(string)      {}
+func (*testState) SetSchoolID(string)  {}
+func (*testState) SetDomain(string)    {}
 
-func TestPostRedirectPreservesBody(t *testing.T) {
-	state := &testState{
-		clientID: "cid-test",
-		algoID:   "00000000-0000-0000-0000-000000000000",
-	}
-
-	var server *httptest.Server
-	mux := http.NewServeMux()
-	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		_ = r.Body.Close()
-		w.Header().Set("Location", server.URL+"/auth")
-		w.WriteHeader(http.StatusFound)
-	})
-
-	var gotMethod string
-	var gotBody string
-	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
-		gotMethod = r.Method
-		body, _ := io.ReadAll(r.Body)
-		_ = r.Body.Close()
-		gotBody = string(body)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
-	})
-
-	server = httptest.NewServer(mux)
-	defer server.Close()
-
-	client := NewHTTPClient(state)
-	payload := "hello=world&x=1"
-
-	respBody, err := Post(client, server.URL+"/start", payload, state, nil)
-	if err != nil {
-		t.Fatalf("Post returned error: %v", err)
-	}
-	if gotMethod != http.MethodPost {
-		t.Fatalf("redirected request method = %q, want %q", gotMethod, http.MethodPost)
-	}
-	if gotBody != payload {
-		t.Fatalf("redirected request body = %q, want %q", gotBody, payload)
-	}
-	if respBody != payload {
-		t.Fatalf("Post response body = %q, want %q", respBody, payload)
-	}
-}
-
-func TestPostOmitsPrivateDiagnostics(t *testing.T) {
-	var output bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&output)
-	defer log.SetOutput(previous)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Private-Test", "test-only")
-		w.WriteHeader(http.StatusForbidden)
-		if r.URL.Path == "/body" {
-			io.WriteString(w, "private-response")
-		}
+func TestRejectPostReplay(t *testing.T) {
+	hits := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Location", "/next")
+		w.WriteHeader(307)
 	}))
-	defer server.Close()
-	for _, path := range []string{"/body", "/empty"} {
-		body, err := Post(server.Client(), server.URL+path+"?marker=private-url", "private-request", &testState{}, nil)
-		if path == "/body" && (err != nil || body != "private-response") {
-			t.Fatal("unexpected body handling")
-		}
-		if path == "/empty" && (err == nil || err.Error() != "HTTP 403; empty response") {
-			t.Fatal("expected status without headers")
+	defer srv.Close()
+	client := srv.Client()
+	if _, err := PostContext(t.Context(), client, srv.URL+"/start", "fixture", &testState{}); err == nil || hits != 1 {
+		t.Fatal("redirect replay")
+	}
+	if _, err := PostContext(t.Context(), client, "http://example.invalid:7001/ticket.cgi", "fixture", &testState{}); err == nil {
+		t.Fatal("plain post")
+	}
+}
+func TestPartialAndMalformed(t *testing.T) {
+	entry, _ := url.Parse("http://example.invalid:7001/index.cgi")
+	base := "<ticket-url>http://example.invalid:7001/ticket.cgi?wlanacip=192.0.2.1"
+	for _, extra := range []string{"", "&amp;wlanuserip=192.0.2.2", "&#38;wlanuserip=192.0.2.2"} {
+		c, e := parseConfig(base+extra+"</ticket-url>", entry)
+		if e != nil || (extra == "") != (c.UserIP == "") {
+			t.Fatal("lost or invented field")
 		}
 	}
-	if strings.Contains(output.String(), "private-") {
-		t.Fatal("private diagnostic output")
+	for _, s := range []string{base + "&amp;wlanacip=192.0.2.1</ticket-url>", strings.Replace(base, "example", "foreign", 1) + "</ticket-url>", base + "&token=x</ticket-url>", base + "&wlanuserip=invalid</ticket-url>"} {
+		if _, err := parseConfig(s, entry); err == nil {
+			t.Fatal("untrusted ticket accepted")
+		}
+	}
+	if val := portalField("<a><![CDATA[?x=&amp;]]></a>", "a"); val != "?x=&amp;" {
+		t.Fatal(val)
+	}
+	for _, v := range []struct {
+		code, body string
+		good       bool
+	}{{"3", "", false}, {"3", "nonempty", false}, {"200", "valid", true}, {"0", "oversize", false}} {
+		_, e := new(AuthResponseError).read(&http.Response{StatusCode: 200, Header: http.Header{"Error-Code": []string{v.code}}, Body: io.NopCloser(strings.NewReader(v.body))}, 5, true)
+		if (e == nil) != v.good {
+			t.Fatal(v, e)
+		}
+	}
+}
+
+func TestRedirectAddressIsNotImplicitOrPlain(t *testing.T) {
+	const plain = "http://campus.example.test:7001"
+	c := &http.Client{Transport: cancelTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.RawQuery == "" {
+			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"/index.cgi?wlanacip=192.0.2.1&wlanuserip=192.0.2.2"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(portalStartTag + "<ticket-url>" + plain + "/ticket.cgi?wlanacip=192.0.2.1</ticket-url>" + portalEndTag))}, nil
+	})}
+	got, err := DiscoverContext(t.Context(), c, &testState{}, plain+"/index.cgi")
+	if err != nil || got.UserIP != "" {
+		t.Fatal("plain redirect cannot supply a trusted address", err)
+	}
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/first" {
+			w.Header().Set("Location", "/index.cgi")
+			w.WriteHeader(302)
+			return
+		}
+		_, _ = io.WriteString(w, portalStartTag+"<ticket-url>"+srv.URL+"/ticket.cgi?wlanacip=192.0.2.1</ticket-url>"+portalEndTag)
+	}))
+	defer srv.Close()
+	got, err = DiscoverContext(t.Context(), srv.Client(), &testState{}, srv.URL+"/first?wlanacip=192.0.2.1&wlanuserip=192.0.2.2")
+	if err != nil || got.UserIP != "" {
+		t.Fatal("inherited an address not explicitly supplied by verified redirect", err)
 	}
 }

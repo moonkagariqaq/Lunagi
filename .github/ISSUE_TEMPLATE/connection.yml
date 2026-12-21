@@ -1,0 +1,28 @@
+name: 连接与使用问题
+description: 无法连接、意外掉线、开机连接或其他异常
+body:
+  - type: markdown
+    attributes:
+      value: 这里是公开页面。请勿上传账号、密码、网络地址、配置文件或完整日志。
+  - type: dropdown
+    id: problem
+    attributes:
+      label: 遇到了什么问题？
+      options:
+        - 无法连接
+        - 意外掉线
+        - 开机自动连接异常
+        - 安装或更新异常
+        - 其他问题
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: 使用环境
+      placeholder: Windows 11，Lunagi 4.0 Beta 2，网线直连
+  - type: textarea
+    attributes:
+      label: 操作步骤和实际结果
+      description: 请写明出现问题前的操作、期望结果和界面提示。
+    validations:
+      required: true

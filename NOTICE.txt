@@ -1,3 +1,14 @@
+Lunagi 4.0 · Windows x64. Based on the RC16 and Single 14 development series.
+The current WPF UI embeds a single Go Windows Service. Settings and session
+control have moved to that process. Historical upstream notices are preserved
+below for attribution and are not a description of the active build or its
+exact Git ancestry. This build uses the bounded RC16 static algorithm mapping;
+it does not load downloaded executable modules.
+Additional dependencies:
+github.com/Microsoft/go-winio v0.6.2, MIT (licenses/go-winio.txt)
+golang.org/x/sys v0.41.0, BSD-3-Clause (licenses/x-sys.txt)
+
+--- Historical RC16 notices ---
 CampusLink experimental Windows campus authentication client, 2026-10-09.
 
 Authentication foundation:

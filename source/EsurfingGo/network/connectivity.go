@@ -1,196 +1,196 @@
 package network
 
 import (
-	"crypto/md5"
-	"encoding/hex"
-	"encoding/json"
-	"esurfing/model"
+	"context"
+	"esurfing/utils"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
-
-	"esurfing/utils"
 )
 
 const (
-	captiveURLBackup = "http://wifi.vivo.com.cn/generate_204"
-	portalStartTag   = "<!--//config.campus.js.chinatelecom.com"
-	portalEndTag     = "//config.campus.js.chinatelecom.com-->"
-	authKey          = "Eshore!@#"
+	portalStartTag = "<!--//config.campus.js.chinatelecom.com"
+	portalEndTag   = "//config.campus.js.chinatelecom.com-->"
 )
 
-var captiveURLPrimary = "http://connectivitycheck.platform.hicloud.com/generate_204"
+type ConfigResult struct{ AuthURL, TicketURL, UserIP, AcIP string }
 
-// Set once at startup. The user can select their campus authentication entry.
-func SetDetectionURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return fmt.Errorf("invalid portal URL")
-	}
-	captiveURLPrimary = raw
-	return nil
+func validURL(u *url.URL) bool {
+	return u != nil && u.User == nil && u.Fragment == "" && u.Hostname() != "" && u.Opaque == "" && (u.Scheme == "https" || (u.Scheme == "http" && u.Port() == "7001"))
 }
-
-// ConnectivityStatus represents the network connectivity status.
-type ConnectivityStatus int
-
-const (
-	StatusSuccess ConnectivityStatus = iota
-	StatusRequireAuthorization
-	StatusRequestError
-)
-
-// ConfigResult holds the parsed portal config.
-type ConfigResult struct {
-	Status      ConnectivityStatus
-	AuthURL     string
-	TicketURL   string
-	UserIP      string
-	AcIP        string
-	SchoolID    string
-	Domain      string
-	Area        string
-	ExtraCfgURL map[string]string
-	Message     string
+func plainTicket(u *url.URL) bool {
+	return validURL(u) && u.Scheme == "http" && u.EscapedPath() == "/ticket.cgi" && validPublicQuery(u)
 }
-
-// DetectConfig performs captive portal detection and parses configuration.
-// The verbose parameter remains for caller compatibility. Never log portal data.
-func DetectConfig(state StateProvider, verbose bool) ConfigResult {
-	return DetectConfigWithClient(nil, state, verbose)
-}
-
-// DetectConfigWithClient performs captive portal detection and parses configuration.
-// If httpClient is nil, a default client will be created.
-func DetectConfigWithClient(httpClient *http.Client, state StateProvider, verbose bool) ConfigResult {
-
-	client := httpClient
-	if client == nil {
-		client = NewHTTPClient(state)
-	}
-
-	// Fetch the initial URL, then follow JS redirects if needed
-	currentURL, discoveryErr := resolvePortalEntry(client, captiveURLPrimary)
-	if discoveryErr != nil {
-		return ConfigResult{Status: StatusRequestError, Message: discoveryErr.Error()}
-	}
-	var resp *http.Response
-	var content string
-	var portalConfig string
-
-	const maxAttempts = 6 // 1 initial + up to 5 JS redirects
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-
-		httpReq, err := http.NewRequest("GET", currentURL, nil)
-		if err != nil {
-			return ConfigResult{Status: StatusRequestError}
-		}
-		httpReq.Header.Set("User-Agent", userAgent)
-		httpReq.Header.Set("Accept", requestAccept)
-		httpReq.Header.Set("Client-ID", state.GetClientID())
-		httpReq.Close = true
-
-		httpResp, err := client.Do(httpReq)
-		if err != nil {
-			if attempt == 0 && currentURL == captiveURLPrimary {
-				currentURL = captiveURLBackup
-				continue
-			}
-			return ConfigResult{Status: StatusRequestError}
-		}
-		body, err := io.ReadAll(httpResp.Body)
-		httpResp.Body.Close()
-		if err != nil {
-			return ConfigResult{Status: StatusRequestError}
-		}
-
-		resp = httpResp
-		content = string(body)
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 400 {
-			return ConfigResult{Status: StatusRequestError}
-		}
-
-		// HTTP 204 = network is truly connected (generate_204 standard response)
-		if resp.StatusCode == 204 {
-			return ConfigResult{Status: StatusSuccess}
-		}
-
-		// Extract CDC headers from this response too
-		extractAndSetCDCHeaders(resp, state, verbose)
-
-		// Check for ESurfing portal config tags
-		portalConfig = utils.ExtractBetweenTags(content, portalStartTag, portalEndTag)
-		if portalConfig != "" {
-			break
-		}
-
-		// No config found — try to extract a JavaScript redirect URL
-		jsURL := extractJSRedirect(content)
-		if jsURL == "" {
-			break
-		}
-		currentURL = jsURL
-	}
-
-	// After the loop: check if we found portal config
-	if portalConfig == "" {
-		if len(content) > 0 {
-			return ConfigResult{Status: StatusRequestError}
-		}
-		return ConfigResult{Status: StatusSuccess}
-	}
-
-	result := ConfigResult{
-		Status:      StatusRequireAuthorization,
-		ExtraCfgURL: make(map[string]string),
-	}
-
-	result.AuthURL = extractXMLTag(portalConfig, "auth-url")
-	result.TicketURL = extractXMLTag(portalConfig, "ticket-url")
-
-	// Parse extra config URLs from funcfg elements
-	parseFuncCfg(portalConfig, result.ExtraCfgURL)
-
-	if result.AuthURL == "" || result.TicketURL == "" {
-		return ConfigResult{Status: StatusRequestError}
-	}
-
-	// Parse userIp and acIp from ticket URL
-	parsedURL, err := url.Parse(result.TicketURL)
+func validPublicQuery(u *url.URL) bool {
+	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return ConfigResult{Status: StatusRequestError}
+		return false
 	}
+	for k, v := range q {
+		if (k != "wlanacip" && k != "wlanuserip") || len(v) != 1 || net.ParseIP(v[0]).To4() == nil {
+			return false
+		}
+	}
+	return true
+}
 
-	result.UserIP = parsedURL.Query().Get("wlanuserip")
-	result.AcIP = parsedURL.Query().Get("wlanacip")
+// Admit only explicit portal entry points. Plain HTTP cannot feed an
+// authenticated exchange. No credentials, cookies, or account queries here.
+func ValidatePortal(raw string) bool {
+	u, e := url.Parse(raw)
+	return e == nil && validURL(u) && (u.Scheme == "https" || (u.EscapedPath() == "/index.cgi" && validPublicQuery(u)))
+}
+func DiscoverContext(ctx context.Context, client *http.Client, state StateProvider, raw string) (ConfigResult, error) {
+	fail := fmt.Errorf("invalid or unavailable portal")
+	if !ValidatePortal(raw) {
+		return ConfigResult{}, fail
+	}
+	noRedirect := *client
+	noRedirect.Jar = nil
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	entry, _ := url.Parse(raw)
+	current := entry
+	var redirectedPair ConfigResult
+	for i := 0; i < 6; i++ {
+		if !validURL(current) || entry.Scheme != current.Scheme || !strings.EqualFold(current.Host, entry.Host) || !ValidatePortal(current.String()) {
+			break
+		}
+		req, e := http.NewRequestWithContext(ctx, "GET", current.String(), nil)
+		if e != nil {
+			break
+		}
+		req.Header.Set("User-Agent", UserAgent)
+		req.Header.Set("Accept", requestAccept)
+		req.Header.Set("Client-ID", state.GetClientID())
+		resp, e := noRedirect.Do(req)
+		if e != nil {
+			break
+		}
+		b, e := readBounded(resp.Body, 1<<20)
+		resp.Body.Close()
+		if e != nil {
+			break
+		}
+		if area := getCDCHeader(resp, "Area"); area != "" {
+			state.SetArea(area)
+		}
+		if school := getCDCHeader(resp, "SchoolId"); school != "" {
+			state.SetSchoolID(school)
+		}
+		if domain := getCDCHeader(resp, "Domain"); domain != "" {
+			state.SetDomain(domain)
+		}
+		var location string
+		var authenticatedRedirect bool
+		switch resp.StatusCode {
+		case 301, 302, 303, 307, 308:
+			locations := resp.Header.Values("Location")
+			if len(locations) != 1 {
+				return ConfigResult{}, fail
+			}
+			location = locations[0]
+			authenticatedRedirect = current.Scheme == "https" && resp.TLS != nil && len(resp.TLS.VerifiedChains) != 0
+		case 200:
+			content := string(b)
+			config := utils.ExtractBetweenTags(content, portalStartTag, portalEndTag)
+			if config != "" {
+				if strings.Count(content, portalStartTag) != 1 || strings.Count(content, portalEndTag) != 1 {
+					break
+				}
+				result, err := parseConfig(config, entry)
+				if err != nil {
+					return ConfigResult{}, err
+				}
+				// A matching address pair explicitly supplied in a verified
+				// same-origin redirect can fill a missing field, not replace it.
+				if redirectedPair.AcIP == result.AcIP && redirectedPair.UserIP != "" {
+					if result.UserIP != "" && result.UserIP != redirectedPair.UserIP {
+						return ConfigResult{}, fail
+					}
+					result.UserIP = redirectedPair.UserIP
+				}
+				return result, nil
+			}
+			location = extractJSRedirect(content)
+		}
+		if location == "" {
+			break
+		}
+		next, e := current.Parse(location)
+		if e != nil {
+			break
+		}
+		if authenticatedRedirect && next.Scheme == "https" && strings.EqualFold(next.Host, entry.Host) && ValidatePortal(next.String()) {
+			// Parse Location itself so it cannot inherit caller-controlled
+			// fields from the original request URL.
+			ref, err := url.Parse(location)
+			if err == nil {
+				ac, user := portalAddresses(ref.RawQuery)
+				if user != "" {
+					pair := ConfigResult{AcIP: ac, UserIP: user}
+					if redirectedPair.UserIP != "" && pair != redirectedPair {
+						return ConfigResult{}, fail
+					}
+					redirectedPair = pair
+				}
+			}
+		}
+		current = next
+	}
+	return ConfigResult{}, fail
+}
 
-	if result.UserIP == "" || result.AcIP == "" {
-		return ConfigResult{Status: StatusRequestError}
+// Provider redirects may omit the client IP only when the caller can
+// verify it independently; other callers require both the controller and client.
+func portalAddresses(raw string) (ac, user string) {
+	q, err := url.ParseQuery(raw)
+	ac, user = q.Get("wlanacip"), q.Get("wlanuserip")
+	if err != nil || len(q["wlanacip"]) != 1 || !usableCampusIPv4(ac) ||
+		q.Has("wlanuserip") && (len(q["wlanuserip"]) != 1 || !usableCampusIPv4(user)) {
+		return "", ""
 	}
+	return ac, user
+}
+func parseConfig(body string, entry *url.URL) (ConfigResult, error) {
+	invalid := fmt.Errorf("invalid portal configuration")
+	result := ConfigResult{AuthURL: portalField(body, "auth-url"), TicketURL: portalField(body, "ticket-url")}
+	u, e := url.Parse(result.TicketURL)
+	if e != nil || !validURL(u) || entry.Scheme != u.Scheme {
+		return ConfigResult{}, invalid
+	}
+	if entry.Scheme == "http" && (!plainTicket(u) || !strings.EqualFold(u.Host, entry.Host)) {
+		return ConfigResult{}, invalid
+	}
+	q, e := url.ParseQuery(u.RawQuery)
+	if e != nil || len(q["wlanacip"]) != 1 || len(q["wlanuserip"]) > 1 {
+		return ConfigResult{}, invalid
+	}
+	result.AcIP = q.Get("wlanacip")
+	result.UserIP = q.Get("wlanuserip")
+	// Wuyi has returned a valid negotiation with just wlanacip.
+	// Do not invent wlanuserip or substitute the local adapter address.
+	if net.ParseIP(result.AcIP).To4() == nil || (q.Has("wlanuserip") && net.ParseIP(result.UserIP).To4() == nil) {
+		return ConfigResult{}, invalid
+	}
+	return result, nil
+}
 
-	// Extract area/schoolid/domain — the redirectInterceptor sets them on state
-	// during HTTP redirect chain, so read from state as primary source
-	if area := state.GetArea(); area != "" {
-		result.Area = area
-	} else if area := getCDCHeader(resp, "Area"); area != "" {
-		result.Area = area
+func portalField(body, tag string) string {
+	start, end := "<"+tag+">", "</"+tag+">"
+	if strings.Count(body, start) != 1 || strings.Count(body, end) != 1 {
+		return ""
 	}
-	if schoolID := state.GetSchoolID(); schoolID != "" {
-		result.SchoolID = schoolID
-	} else if schoolID := getCDCHeader(resp, "SchoolId"); schoolID != "" {
-		result.SchoolID = schoolID
+	raw := strings.TrimSpace(utils.ExtractBetweenTags(body, start, end))
+	if strings.HasPrefix(raw, "<![CDATA[") && strings.HasSuffix(raw, "]]>") && strings.Count(raw, "]]>") == 1 {
+		return raw[9 : len(raw)-3]
 	}
-	if domain := state.GetDomain(); domain != "" {
-		result.Domain = domain
-	} else if domain := getCDCHeader(resp, "Domain"); domain != "" {
-		result.Domain = domain
+	if strings.ContainsAny(raw, "<>") {
+		return ""
 	}
-
-	return result
+	// Decode once only, never alter CDATA or already percent-escaped octets.
+	return strings.NewReplacer("&amp;", "&", "&#38;", "&", "&#x26;", "&").Replace(raw)
 }
 
 // extractJSRedirect extracts a JavaScript redirect URL from HTML content.
@@ -221,163 +221,4 @@ func getCDCHeader(resp *http.Response, name string) string {
 		return v
 	}
 	return resp.Header.Get(name)
-}
-
-// extractAndSetCDCHeaders extracts CDC routing headers from a response and sets them on state.
-func extractAndSetCDCHeaders(resp *http.Response, state StateProvider, verbose bool) {
-	if area := getCDCHeader(resp, "Area"); area != "" {
-		state.SetArea(area)
-	}
-	if schoolID := getCDCHeader(resp, "SchoolId"); schoolID != "" {
-		state.SetSchoolID(schoolID)
-	}
-	if domain := getCDCHeader(resp, "Domain"); domain != "" {
-		state.SetDomain(domain)
-	}
-}
-
-// extractXMLTag is a simple XML tag extractor (no proper XML parsing needed for these simple tags).
-// It also strips CDATA wrappers if present.
-func extractXMLTag(xml, tag string) string {
-	startTag := "<" + tag + ">"
-	endTag := "</" + tag + ">"
-	start := strings.Index(xml, startTag)
-	if start == -1 {
-		return ""
-	}
-	start += len(startTag)
-	end := strings.Index(xml[start:], endTag)
-	if end == -1 {
-		return ""
-	}
-	value := xml[start : start+end]
-	return stripCDATA(value)
-}
-
-// stripCDATA removes <![CDATA[...]]> wrapper if present.
-func stripCDATA(s string) string {
-	const prefix = "<![CDATA["
-	const suffix = "]]>"
-	if strings.HasPrefix(s, prefix) && strings.HasSuffix(s, suffix) {
-		return s[len(prefix) : len(s)-len(suffix)]
-	}
-	return s
-}
-
-// parseFuncCfg parses funcfg elements from the portal config.
-func parseFuncCfg(config string, result map[string]string) {
-	// Simple parser for <TagName enable="1" url="..." /> patterns
-	pos := 0
-	for pos < len(config) {
-		funcStart := strings.Index(config[pos:], "<funcfg>")
-		if funcStart == -1 {
-			break
-		}
-		funcEnd := strings.Index(config[pos+funcStart:], "</funcfg>")
-		if funcEnd == -1 {
-			break
-		}
-		section := config[pos+funcStart : pos+funcStart+funcEnd+len("</funcfg>")]
-		// Parse individual elements within funcfg
-		parseFuncCfgElements(section, result)
-		pos = pos + funcStart + funcEnd + len("</funcfg>")
-	}
-}
-
-func parseFuncCfgElements(section string, result map[string]string) {
-	pos := 0
-	for pos < len(section) {
-		tagStart := strings.Index(section[pos:], "<")
-		if tagStart == -1 {
-			break
-		}
-		tagEnd := strings.Index(section[pos+tagStart:], ">")
-		if tagEnd == -1 {
-			break
-		}
-		element := section[pos+tagStart : pos+tagStart+tagEnd+1]
-		if strings.Contains(element, "enable=\"1\"") && strings.Contains(element, "url=\"") {
-			// Extract tag name
-			nameEnd := strings.IndexAny(element[1:], " />")
-			if nameEnd > 0 {
-				tagName := element[1 : 1+nameEnd]
-				// Extract URL
-				urlStart := strings.Index(element, "url=\"")
-				if urlStart != -1 {
-					urlStart += 5
-					urlEnd := strings.Index(element[urlStart:], "\"")
-					if urlEnd > 0 {
-						urlVal := element[urlStart : urlStart+urlEnd]
-						result[tagName] = urlVal
-					}
-				}
-			}
-		}
-		pos = pos + tagStart + tagEnd + 1
-	}
-}
-
-// CheckVerifyCodeStatus checks if SMS verification is required.
-func CheckVerifyCodeStatus(state StateProvider, httpClient *http.Client, username string, extraCfg map[string]string) bool {
-	return requestVerifyCode(state, httpClient, username, "QueryVerificateCodeStatus", "11062000", extraCfg)
-}
-
-// GetVerifyCode requests a new SMS verification code.
-func GetVerifyCode(state StateProvider, httpClient *http.Client, username string, extraCfg map[string]string) bool {
-	return requestVerifyCode(state, httpClient, username, "QueryAuthCode", "0", extraCfg)
-}
-
-func requestVerifyCode(state StateProvider, httpClient *http.Client, username, reqType, successCode string, extraCfg map[string]string) bool {
-	cfgURL, ok := extraCfg[reqType]
-	if !ok || cfgURL == "" {
-		return false
-	}
-
-	timestamp := fmt.Sprintf("%d", time.Now().UnixMilli())
-	schoolID := state.GetSchoolID()
-
-	hash := md5.Sum([]byte(schoolID + timestamp + authKey))
-	authenticator := strings.ToUpper(hex.EncodeToString(hash[:]))
-
-	reqBody := model.RequireVerificate{
-		SchoolID:      schoolID,
-		Username:      username,
-		Timestamp:     timestamp,
-		Authenticator: authenticator,
-	}
-
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return false
-	}
-
-	req, err := http.NewRequest("POST", cfgURL, strings.NewReader(string(jsonData)))
-	if err != nil {
-		return false
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Accept", "okhttp/3.4.1")
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return false
-	}
-
-	var result model.ResponseRequireVerificate
-	if err := json.Unmarshal(body, &result); err != nil {
-		return false
-	}
-
-	return result.ResCode == successCode
 }

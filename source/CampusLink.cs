@@ -21,60 +21,93 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyProduct("Lunagi")] [assembly: AssemblyTitle("Lunagi · First Moon")]
-[assembly: AssemblyVersion("3.1.1.0")]
-[assembly: AssemblyFileVersion("3.1.1.0")]
-// UI, settings, Windows service and authentication supervision are separate.
+[assembly: AssemblyProduct("Lunagi")] [assembly: AssemblyTitle("Lunagi · 月澜")]
+[assembly: AssemblyVersion("4.0.0.2")]
+[assembly: AssemblyFileVersion("4.0.0.2")]
+// WPF owns presentation only. The installed service is the single embedded Go binary.
 internal static class App {
-    internal const string ServiceName="CampusLinkAuto", PipeName="CampusLink.Control.v2";
-    internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"CampusLink");
+    internal const string Release="minimal-2";
+    internal const string ServiceName="LunagiSingle", PipeName="Lunagi.Single.Control";
+    internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"Lunagi-Single");
     internal static readonly string Bin=Path.Combine(Root,"bin"), Data=Path.Combine(Root,"data");
     internal static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
     [STAThread] static void Main(string[] args) {
-        if(args.Length>0 && args[0]=="--service") {ServiceBase.Run(new CampusService());return;}
-        if(args.Length==2 && args[0]=="--install-auto") {try {Installer.Install(args[1]);Environment.ExitCode=0;}catch(Exception e){Environment.ExitCode=1;MessageBox.Show("后台安装未完成："+e.Message,"校园连接");}return;}
-        if(args.Length==1 && args[0]=="--remove-auto") {try {Installer.Remove();Environment.ExitCode=0;}catch {Environment.ExitCode=1;MessageBox.Show("无法移除后台服务，请以管理员身份执行。","校园连接");}return;}
-        if(args.Length==1 && args[0]=="--self-test") {SelfTest();return;}
-        if(args.Length==1 && args[0]=="--deploy"){Environment.ExitCode=Updater.Run(false);return;}
-        if(args.Length==1 && args[0]=="--update"){Environment.ExitCode=Updater.Run();return;}
+        if(args.Length==1 && args[0]=="--self-test") {try{SelfTest();}catch{Environment.ExitCode=1;}return;}
+        if(args.Length!=0&&(args[0]=="--install-auto"||args[0]=="--remove-auto"||args[0]=="--rollback"||args[0]=="--update")){
+            try{
+                Installer.RequireAdministrator();
+                bool acquired;
+                using(var exclusive=new Mutex(true,@"Global\Lunagi.Single.Administration",out acquired)){
+                    if(!acquired)throw new InvalidOperationException("已有后台管理操作正在进行");
+                    if(args[0]=="--install-auto"&&args.Length==2)Installer.Install(args[1]);
+                    else if(args[0]=="--remove-auto"&&args.Length==1)Installer.Remove();
+                    else if((args[0]=="--rollback"||args[0]=="--update")&&args.Length==1)Environment.ExitCode=Updater.Run(args[0]=="--rollback");
+                    else Environment.ExitCode=1;
+                }
+            }catch(Exception e){Environment.ExitCode=1;MessageBox.Show("后台操作未完成："+e.Message,"Lunagi");}
+            return;
+        }
 #if PREVIEW
         if(args.Length==2&&args[0]=="--preview"){MainWindow.Preview(args[1]);return;}
 #endif
-        Settings incoming=null;
-        if(args.Length==1 && args[0]=="--configure-stdin") {incoming=Json.Deserialize<Settings>(Console.ReadLine());}
+        if(args.Length!=0)return;
         bool created;
-        using(var mutex=new Mutex(true,"Local\\Lunagi.UI.v31."+WindowsIdentity.GetCurrent().User.Value,out created)) {
+        using(var mutex=new Mutex(true,"Local\\Lunagi.WYU.RC.UI."+WindowsIdentity.GetCurrent().User.Value,out created)) {
             if(!created){MessageBox.Show("校园连接已在运行，请双击托盘图标。要更换版本，请先从托盘退出旧界面。");return;}
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             var app=new System.Windows.Application{ShutdownMode=System.Windows.ShutdownMode.OnExplicitShutdown};
             if(args.Length==0&&!MainWindow.Welcome()){app.Shutdown();return;}
-            var window=new MainWindow(incoming);
+            if(!Installed){
+                if(MessageBox.Show("连接需要安装 Windows 后台服务。安装需要管理员权限，退出界面后服务仍会运行。将导入本账号原有的便携配置，开机自动连接默认关闭。是否继续？","Lunagi",MessageBoxButtons.YesNo)!=DialogResult.Yes){app.Shutdown();return;}
+                try{
+                    using(var p=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--install-auto "+WindowsIdentity.GetCurrent().User.Value){UseShellExecute=true,Verb="runas"})){
+                        p.WaitForExit();
+                        if(p.ExitCode!=0||!Installed){app.Shutdown();return;}
+                    }
+                }catch(Win32Exception){app.Shutdown();return;}
+            }
+            MainWindow window;try{window=new MainWindow(null);}catch{MessageBox.Show("配置文件不可用，请确认安装账号及文件权限。","Lunagi");app.Shutdown();return;}
             app.MainWindow=window;
             app.ShutdownMode=System.Windows.ShutdownMode.OnMainWindowClose;
             app.Run(window);
         }
     }
-    internal static bool Installed {get {try {return ServiceController.GetServices().Any(s=>s.ServiceName==ServiceName);}catch{return false;}}}
+    internal static bool Installed {get {try {using(var svc=new ServiceController(ServiceName)){return svc.Status!=0;}}catch{return false;}}}
     internal static string ExtractCore(string directory) {
-        byte[] bytes;
-        using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("campus-core"))
-        using(var m=new MemoryStream()){if(s==null)throw new IOException("认证模块缺失");s.CopyTo(m);bytes=m.ToArray();}
         Directory.CreateDirectory(directory);
-        string hash;using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
-        string path=Path.Combine(directory,"campus-core.exe");bool good=false;
-        if(File.Exists(path))using(var sha=SHA256.Create())using(var f=File.OpenRead(path))good=BitConverter.ToString(sha.ComputeHash(f)).Replace("-","")==hash;
-        if(!good)File.WriteAllBytes(path,bytes);
+        string path=Path.Combine(directory,"lunagi-service.exe");
+        using(var source=Assembly.GetExecutingAssembly().GetManifestResourceStream("campus-core")){
+            if(source==null)throw new IOException("认证模块缺失");
+            if(File.Exists(path)){
+                using(var file=File.OpenRead(path))
+                using(var sha=SHA256.Create())
+                    if(file.Length==source.Length&&sha.ComputeHash(file).SequenceEqual(sha.ComputeHash(source)))return path;
+                source.Position=0;
+            }
+            string stage=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                using(var output=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None))source.CopyTo(output);
+                if(File.Exists(path))File.Replace(stage,path,null);else File.Move(stage,path);
+            }finally{File.Delete(stage);}
+        }
         return path;
     }
-    internal static async Task<bool> InstallFromUI(Settings settings) {
-        string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CampusLink");Directory.CreateDirectory(folder);
-        string bootstrap=Path.Combine(folder,"setup-"+Guid.NewGuid().ToString("N")+".dat");
-        settings.OwnerSid=WindowsIdentity.GetCurrent().User.Value;
-        File.WriteAllBytes(bootstrap,ProtectedData.Protect(Encoding.UTF8.GetBytes(Json.Serialize(settings)),null,DataProtectionScope.CurrentUser));
-        try {
-            var p=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--install-auto \""+bootstrap+"\""){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden});
-            await Task.Run(()=>p.WaitForExit());int code=p.ExitCode;p.Dispose();return code==0;
-        }catch(Win32Exception){return false;}finally{if(File.Exists(bootstrap))File.Delete(bootstrap);}
+    internal static bool ValidPortal(Uri url){
+        var query=System.Web.HttpUtility.ParseQueryString(url.Query);
+        foreach(string k in query.AllKeys){
+            System.Net.IPAddress ip;
+            if((k!="wlanuserip"&&k!="wlanacip")||query.GetValues(k).Length!=1||!System.Net.IPAddress.TryParse(query[k],out ip)||ip.AddressFamily!=AddressFamily.InterNetwork||ip.ToString()!=query[k])return false;
+        }
+        return url.Scheme=="http"&&url.HostNameType==UriHostNameType.IPv4&&url.Port==7001&&url.UserInfo==""&&url.Fragment==""&&url.AbsolutePath=="/index.cgi"&&url.AbsoluteUri.Length<=2048;
+    }
+    internal static void EnsureOldStopped(bool automatic){
+        using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\LunagiWyuRC")){
+            if(key==null)return;
+            using(var service=new ServiceController("LunagiWyuRC")){
+                if(service.Status!=ServiceControllerStatus.Stopped||automatic&&Convert.ToInt32(key.GetValue("Start",2))==2)
+                    throw new InvalidOperationException("请先停止旧版服务，安装前还需关闭其自动启动。旧版不会被覆盖。");
+            }
+        }
     }
     static void SelfTest() {
         var s=new Settings {User="unit-test-user",Password="not-a-real-password",Remember=true};
@@ -82,262 +115,272 @@ internal static class App {
         if(Encoding.UTF8.GetString(encrypted).Contains(s.Password))throw new Exception("Plaintext credential leak");
         var restored=Json.Deserialize<Settings>(Encoding.UTF8.GetString(ProtectedData.Unprotect(encrypted,null,DataProtectionScope.CurrentUser)));
         if(restored.Password!=s.Password)throw new Exception("Credential round trip failed");
-        if(Adapter.Pick(new Settings())==null)throw new Exception("No physical adapter available");
+        if(Adapter.List().Count==0)throw new Exception("No physical adapter available");
         Console.WriteLine("DPAPI round trip and automatic physical adapter selection: PASS");
     }
 }
 
 internal sealed class Settings {
-    public string User="",Password="",Network="",Portal="http://121.8.177.212:7001/index.cgi",OwnerSid="";
+    public string AccountVersion="",User="",Password="",Network="",Portal="http://121.8.177.212:7001/index.cgi",OwnerSid="";
+    // The public fields are the old on-disk / pipe names, not separate UI options.
     public bool Smart=false,AutoPortalIP=false;
-    public bool Remember=true,Automatic=true;
+    internal bool Router {get{return AutoPortalIP&&!Smart;}set{AutoPortalIP=value;Smart=!value;}}
+    public bool Remember=true,Automatic=true,ManualStop=false,Rejected=false; public long PendingUntil=0;
 }
 internal static class Store {
-    static string LocalFile {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CampusLink","settings.dat");}}
+    internal static string LocalRoot {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Lunagi-Single");}}
+    internal static string LocalFile {get{return Path.Combine(LocalRoot,"settings.dat");}}
     internal static string MachineFile {get{return Path.Combine(App.Data,"settings.dat");}}
-    internal static Settings Read(bool machineOnly=false) {
-        string path=machineOnly||File.Exists(MachineFile)?MachineFile:LocalFile;
-        if(!File.Exists(path))return new Settings{Smart=true,Automatic=false,Remember=false};
-        byte[] bytes=File.ReadAllBytes(path);
-        var scope=path==MachineFile?DataProtectionScope.LocalMachine:DataProtectionScope.CurrentUser;
-        var result=App.Json.Deserialize<Settings>(Encoding.UTF8.GetString(ProtectedData.Unprotect(bytes,null,scope)));
-        return result??new Settings();
+    internal static Settings Read(){return Read(true);}
+    internal static Settings Read(bool machine) {
+        string path=machine?MachineFile:LocalFile;
+        byte[] bytes;
+        try{
+            using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+                if(f.Length==0||f.Length>131072)throw new InvalidDataException();
+                using(var r=new BinaryReader(f))bytes=r.ReadBytes((int)f.Length);
+            }
+        }catch(FileNotFoundException){if(machine)throw;return new Settings{Smart=true,Automatic=false,Remember=false};}
+         catch(DirectoryNotFoundException){if(machine)throw;return new Settings{Smart=true,Automatic=false,Remember=false};}
+        return Decode(machine,bytes);
     }
-    internal static void Save(Settings settings,bool machine=false) {
-        string path=machine||File.Exists(MachineFile)?MachineFile:LocalFile;
-        Directory.CreateDirectory(Path.GetDirectoryName(path));
-        var copy=new Settings {User=settings.Remember?settings.User:"",Password=settings.Remember?settings.Password:"",Remember=settings.Remember,Automatic=settings.Automatic&&settings.Remember,Network=settings.Network,Smart=settings.Smart,AutoPortalIP=settings.AutoPortalIP,Portal=settings.Portal,OwnerSid=settings.OwnerSid};
-        byte[] encrypted=ProtectedData.Protect(Encoding.UTF8.GetBytes(App.Json.Serialize(copy)),null,path==MachineFile?DataProtectionScope.LocalMachine:DataProtectionScope.CurrentUser);
-        string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        File.WriteAllBytes(temp,encrypted);
-        if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+    static Settings Decode(bool machine,byte[] bytes){
+        var scope=machine?DataProtectionScope.LocalMachine:DataProtectionScope.CurrentUser;
+        var clear=ProtectedData.Unprotect(bytes,null,scope);
+        try{
+            var s=new JavaScriptSerializer().Deserialize<Settings>(Encoding.UTF8.GetString(clear));
+            if(s==null||s.OwnerSid!=WindowsIdentity.GetCurrent().User.Value)throw new UnauthorizedAccessException();
+            return s;
+        }finally{Array.Clear(clear,0,clear.Length);}
+    }
+    // Validate and retire the same encrypted local file by handle. Never
+    // delete an elevated target by a path controlled by the calling desktop.
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file,StringBuilder path,uint length,uint flags);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file,int kind,ref int value,uint size);
+    internal static void RetirePortable(string revision){
+        if(!File.Exists(LocalFile)){
+            if(revision!=null)throw new IOException("未找到本地配置");
+            return;
+        }
+        using(var f=new FileStream(LocalFile,FileMode.Open,FileSystemRights.Read|FileSystemRights.Delete,FileShare.None,4096,FileOptions.None)){
+            var path=new StringBuilder(32768);
+            uint n=GetFinalPathNameByHandle(f.SafeFileHandle,path,(uint)path.Capacity,0);
+            if(n==0||n>=path.Capacity||!String.Equals(path.ToString(),@"\\?\"+Path.GetFullPath(LocalFile),StringComparison.OrdinalIgnoreCase))
+                throw new IOException("请核实本地配置的实际路径");
+            if(f.Length==0||f.Length>131072)throw new InvalidDataException();
+            using(var r=new BinaryReader(f,Encoding.UTF8,true)){
+                var s=Decode(false,r.ReadBytes((int)f.Length));
+                if(revision!=null&&s.AccountVersion!=revision)throw new IOException("本地配置在安装时发生变化");
+            }
+            int remove=1;
+            if(!SetFileInformationByHandle(f.SafeFileHandle,4,ref remove,4))throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+    internal static void Save(Settings s) {
+        var reply=ControlClient.Send("save",s);
+        if(String.IsNullOrEmpty(reply.AccountVersion))throw new InvalidDataException();
+        s.AccountVersion=reply.AccountVersion;
+        if(!s.Remember)s.Automatic=false;
+    }
+    // Called only for the initial, protected service directory, before the first start.
+    internal static void Bootstrap(Settings s){
+        var plain=Encoding.UTF8.GetBytes(App.Json.Serialize(s));
+        try{
+            var bytes=ProtectedData.Protect(plain,null,DataProtectionScope.LocalMachine);
+            using(var f=new FileStream(MachineFile,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                f.Write(bytes,0,bytes.Length);f.Flush(true);
+            }
+        }finally{Array.Clear(plain,0,plain.Length);}
     }
 }
 internal sealed class Adapter {
-    public string Name,IP,DNS,Gateway;
+    public string Name,IP,DNS,Gateway;public bool Wired;
     public override string ToString(){return Name+" · "+IP;}
-    internal static List<Adapter> List() {
+    internal static List<Adapter> List(NetworkInterface[] interfaces=null) {
         var result=new List<Adapter>();
-        foreach(var n in NetworkInterface.GetAllNetworkInterfaces()) {
+        foreach(var n in interfaces??NetworkInterface.GetAllNetworkInterfaces()) {
             if(n.OperationalStatus!=OperationalStatus.Up||n.NetworkInterfaceType==NetworkInterfaceType.Loopback||n.NetworkInterfaceType==NetworkInterfaceType.Tunnel)continue;
             string description=(n.Name+" "+n.Description).ToLowerInvariant();
             if(new[]{"wintun","mihomo","clash","wi-fi direct","virtual","虚拟","meta","tap-windows"}.Any(description.Contains))continue;
-            var p=n.GetIPProperties();var ip=p.UnicastAddresses.FirstOrDefault(a=>a.Address.AddressFamily==AddressFamily.InterNetwork&&!a.Address.ToString().StartsWith("169.254."));if(ip==null)continue;
+            var p=n.GetIPProperties();var ip=SelectIPv4(p.UnicastAddresses.Select(a=>a.Address));if(ip==null)continue;
             var dns=p.DnsAddresses.FirstOrDefault(a=>a.AddressFamily==AddressFamily.InterNetwork);
             var gw=p.GatewayAddresses.FirstOrDefault(g=>g.Address.AddressFamily==AddressFamily.InterNetwork);
-            result.Add(new Adapter{Gateway=gw==null?"":gw.Address.ToString(),Name=n.Name,IP=ip.Address.ToString(),DNS=dns==null?"202.96.128.86":dns.ToString()});
+            result.Add(new Adapter{Wired=n.NetworkInterfaceType==NetworkInterfaceType.Ethernet,Gateway=gw==null?"":gw.Address.ToString(),Name=n.Name,IP=ip.ToString(),DNS=dns==null?"202.96.128.86":dns.ToString()});
         }
         return result;
     }
+    // Match the ordinal IPv4 selection in iface.go.
+    internal static System.Net.IPAddress SelectIPv4(IEnumerable<System.Net.IPAddress> addresses){
+        return addresses.Where(a=>a.AddressFamily==AddressFamily.InterNetwork&&!System.Net.IPAddress.IsLoopback(a)&&!a.Equals(System.Net.IPAddress.Any)&&!a.ToString().StartsWith("169.254.",StringComparison.Ordinal))
+            .OrderBy(a=>a.ToString(),StringComparer.Ordinal).FirstOrDefault();
+    }
     internal static Adapter Pick(Settings s) {
-        var list=List();if(s.Network.Length>0)return list.FirstOrDefault(n=>n.Name==s.Network);
-        return list.FirstOrDefault(n=>n.IP.StartsWith("100.2."))??list.FirstOrDefault();
+        var interfaces=NetworkInterface.GetAllNetworkInterfaces();var list=List(interfaces);if(s.Network.Length>0)return list.FirstOrDefault(n=>n.Name==s.Network);
+        return PickAuto(list,interfaces.Any(n=>n.Name=="以太网"&&n.NetworkInterfaceType==NetworkInterfaceType.Ethernet));
+    }
+    internal static Adapter PickAuto(List<Adapter> list,bool hasEthernet){
+        return list.FirstOrDefault(n=>n.Name=="以太网"&&n.Wired)??list.FirstOrDefault(n=>n.Wired)??(hasEthernet?null:list.FirstOrDefault());
     }
 }
 internal sealed class Snapshot {
-    public bool Running,Desired,Installed; public long Since,Heartbeat; public int Drops,Recoveries; public string Version="";
+    public bool Running=false,Desired=false,Installed=false; public long Since=0,Heartbeat=0; public int Drops=0,Recoveries=0; public string Version="";
     public string State="idle",Message="尚未连接",Network="";
-    public string[] Logs=new string[0];
-}
-internal sealed class AuthEngine : IDisposable {
-    readonly Journal history; volatile bool check; int failures; string bound="";
-    readonly object gate=new object();readonly List<string> logs=new List<string>();
-    readonly bool machine;readonly string corePath;
-    volatile bool quit,desired,restart;Process process;StreamWriter input;Thread worker;Settings sessionSettings,activeSettings;readonly IntPtr job;
-    string state="idle",message="尚未连接",network="";
-    internal AuthEngine(bool serviceMode,string testDirectory=null) {
-        machine=serviceMode;history=new Journal(machine,testDirectory);
-        job=ChildJob.Create();
-        corePath=serviceMode?Path.Combine(App.Bin,"campus-core.exe"):App.ExtractCore(Path.Combine(Path.GetTempPath(),"CampusLink-v2",Assembly.GetExecutingAssembly().ManifestModule.ModuleVersionId.ToString()));
-    }
-    internal void Start() {desired=machine&&Store.Read(true).Automatic;worker=new Thread(Loop){IsBackground=true};worker.Start();}
-    internal void Connect(Settings settings=null){lock(gate){bool wasDesired=desired;bool changed=settings!=null&&(activeSettings==null||settings.User!=activeSettings.User||settings.Password!=activeSettings.Password||settings.Network!=activeSettings.Network||settings.Portal!=activeSettings.Portal||settings.AutoPortalIP!=activeSettings.AutoPortalIP||settings.Smart!=activeSettings.Smart);if(settings!=null)sessionSettings=new JavaScriptSerializer().Deserialize<Settings>(new JavaScriptSerializer().Serialize(settings));desired=true;failures=0;check=true;if(process!=null&&(!wasDesired||changed))restart=true;}}
-    internal void Check(){lock(gate){if(desired)check=true;}}
-    internal void Disconnect(){lock(gate){desired=false;check=false;SignalStop();Set("idle","已断开");}}
-    internal Snapshot Read(){lock(gate)return new Snapshot {Version="2.1.1",Since=history.Since,Heartbeat=history.Beat,Drops=history.Today(false),Recoveries=history.Today(true),Running=process!=null,Desired=desired,Installed=machine,State=state,Message=message,Network=network,Logs=logs.ToArray()};}
-    void Set(string kind,string text){lock(gate){if(!desired&&kind!="idle"&&kind!="rejected")return;history.Event(kind);state=kind;message=text;if(logs.Count==0||!logs[logs.Count-1].EndsWith(text)){logs.Add(DateTime.Now.ToString("HH:mm:ss")+"  "+text);if(logs.Count>120)logs.RemoveAt(0);}}}
-    void SignalStop(){lock(gate){try{if(input!=null)input.WriteLine("{\"action\":\"stop\"}");}catch{}}}
-    void Loop() {
-        while(!quit) {
-            if(!desired){Thread.Sleep(500);continue;}check=false;
-            Settings s;Adapter adapter;
-            try{lock(gate)s=sessionSettings;s=s??Store.Read(machine);adapter=Adapter.Pick(s);}catch{Set("error","读取本机配置失败");Pause(10);continue;}
-            if(s.User.Length==0||s.Password.Length==0){desired=false;Set("idle","请先保存账号和密码");continue;}
-            if(adapter==null){Set("waiting","等待校园网网卡就绪…");Pause(2);continue;}
-            restart=false;check=false;bound=adapter.Name+"|"+adapter.IP;bool loginRejected=false;
-            Process p=null;
-            try {
-                Set("connecting","正在连接校园网…");lock(gate)network=adapter.Name;
-                bool autoRoute=Router.Enabled(s);
-                string wan=autoRoute?Router.Read(adapter):"";
-                var monitor=new WanMonitor();var refresh=Stopwatch.StartNew();
-                if(autoRoute)Set("connecting",wan!=""?"已识别路由器，正在连接…":"正在确认连接方式…");
-                p=new Process {StartInfo=new ProcessStartInfo(corePath) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8}};
-                p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(e.Data==null)return;try{lock(gate){if(!desired||quit||restart)return;
-                    var item=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(e.Data);string type=item["type"],text=item["message"];
-                    if(type=="online"||type=="heartbeat"){
-                        failures=0;if(type=="heartbeat")history.Beat=DateTime.UtcNow.Ticks;
-                        if(type=="online")history.Remember(s);
-                        Set("online","已连接校园网");
-                    }
-                    else if(type=="external")Set("external","网络已通 · 本机未认证");
-                    else if(type=="rejected"){loginRejected=true;Set("rejected",text);}
-                    else if(type=="checking")Set("checking",text);
-                    else if(type=="reconnecting")Set("waiting",text);
-                    else if(type=="error"){Set("error",text);}
-                    else if(type=="status"&&Read().State!="online")Set("connecting",text);
-                }}catch{}};
-                p.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){lock(gate){if(e.Data!=null&&desired&&!quit&&!restart)Set("error","认证模块异常，稍后重试");}};
-                lock(gate){
-                    if(!desired||quit)continue;
-                    p.Start();ChildJob.Assign(job,p.Handle);
-                    process=p;activeSettings=s;input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false),1024,true){AutoFlush=true};
-                    input.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string,object>{{"action","start"},{"user",s.User},{"password",s.Password},{"interface",adapter.Name},{"dns",adapter.DNS},{"portal",Router.Entry(s,wan)},{"autoPortalIP",s.AutoPortalIP||s.Smart},{"direct",!s.AutoPortalIP}}));}
-                p.BeginOutputReadLine();p.BeginErrorReadLine();
-                int polls=0;
-                while(!p.WaitForExit(500)){
-                    if(desired&&!quit&&!restart&&(check||++polls>=10)){
-                        bool force=check;check=false;polls=0;
-                        var current=Adapter.Pick(s);
-                        if(current==null||current.Name+"|"+current.IP!=bound) restart=true;
-                        else if(force)lock(gate){if(desired)input.WriteLine("{\"action\":\"check\"}");}
-                    }
-                    if(autoRoute&&!quit&&desired&&!restart&&refresh.Elapsed.TotalSeconds>=60){
-                        string fresh=Router.Read(adapter);
-                        if(fresh!=""&&fresh!=wan){
-                            monitor.Changed(wan,fresh);Thread.Sleep(1000);
-                            if(desired&&!quit&&monitor.Changed(wan,Router.Read(adapter)))restart=true;
-                        }
-                        refresh.Restart();
-                    }
-                    if(quit||!desired||restart){SignalStop();if(!p.WaitForExit(25000))p.Kill();break;}}
-                p.WaitForExit();
-            }catch{lock(gate)if(desired&&!quit)Set("error","连接暂不可用，正在等待网络恢复");}
-            finally {lock(gate){try{if(p!=null&&!p.HasExited)p.Kill();}catch{}process=null;input=null;}if(p!=null)p.Dispose();}
-            int delay=0;
-            lock(gate){
-                if(loginRejected&&desired&&!restart){desired=false;Set("rejected","登录被拒绝，请检查账号、出口地址和旧会话");}
-                if(desired&&!quit){
-                    delay=restart?1:RetryDelay(failures); failures=Math.Min(4,failures+1);
-                    Set("waiting",(state=="error"?message:"连接中断")+" · "+delay+" 秒后重试");
-                }
-            }
-            if(delay>0){
-                for(int i=0;i<delay&&!quit&&desired&&!check;i++){
-                    Pause(1);
-                    if(i%3==2)try{var fresh=Adapter.Pick(s);if(fresh==null||fresh.Name+"|"+fresh.IP!=bound)break;}catch{}
-                }
-            }
-        }
-    }
-    internal static int RetryDelay(int index){return new[]{5,15,30,60,300}[Math.Min(4,index)];}
-    void Pause(int seconds){for(int i=0;i<seconds*10&&!quit&&desired&&!check;i++)Thread.Sleep(100);}
-    public void Dispose(){quit=true;desired=false;SignalStop();if(worker!=null&&!worker.Join(30000)){lock(gate){try{if(process!=null)process.Kill();}catch{}}}ChildJob.Close(job);}
-}
-
-internal sealed class CampusService : ServiceBase {
-    AuthEngine engine;Thread server;volatile bool quit;
-    public CampusService(){ServiceName=App.ServiceName;CanStop=true;CanShutdown=true;CanHandlePowerEvent=true;AutoLog=false;}
-    protected override void OnStart(string[] args){engine=new AuthEngine(true);engine.Start();server=new Thread(Serve){IsBackground=true};server.Start();}
-    void Serve() {
-        string owner=File.ReadAllText(Path.Combine(App.Bin,"owner.sid")).Trim();
-        while(!quit) {
-            try {
-                var security=new PipeSecurity();security.SetAccessRuleProtection(true,false);
-                foreach(var sid in new[]{"S-1-5-19","S-1-5-18","S-1-5-32-544"})security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(sid),PipeAccessRights.FullControl,AccessControlType.Allow));
-                security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(owner),PipeAccessRights.ReadWrite,AccessControlType.Allow));
-                using(var pipe=new NamedPipeServerStream(App.PipeName,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous,65536,65536,security)) {
-                    var connection=pipe.BeginWaitForConnection(null,null);
-                    using(var ready=connection.AsyncWaitHandle){while(!quit&&!ready.WaitOne(250)){}if(quit)break;pipe.EndWaitForConnection(connection);}
-                    using(var reader=new StreamReader(pipe,new UTF8Encoding(false),false,4096,true))
-                    using(var writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true){AutoFlush=true}) {
-                        var read=reader.ReadLineAsync();if(!read.Wait(3000))continue;string command=read.Result;
-                        if(command!=null&&command.StartsWith("{")){var request=new JavaScriptSerializer().Deserialize<ConnectRequest>(command);if(request.Action=="connect")engine.Connect(request.Settings);}
-                        else if(command=="check")engine.Check();else if(command=="connect")engine.Connect();else if(command=="disconnect")engine.Disconnect();
-                        writer.WriteLine(new JavaScriptSerializer().Serialize(engine.Read()));
-                    }
-                }
-            }catch{if(!quit)Thread.Sleep(500);}
-        }
-    }
-    protected override void OnStop(){RequestAdditionalTime(35000);quit=true;if(engine!=null)engine.Dispose();if(server!=null)server.Join(2000);}
-    protected override bool OnPowerEvent(PowerBroadcastStatus status){
-        if(engine!=null&&(status==PowerBroadcastStatus.ResumeAutomatic||status==PowerBroadcastStatus.ResumeSuspend))engine.Check();
-        return true;
-    }
-    protected override void OnShutdown(){OnStop();}
-}
-internal static class ChildJob {
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern IntPtr CreateJobObject(IntPtr security,string name);
-    [DllImport("kernel32.dll")]static extern bool SetInformationJobObject(IntPtr job,int kind,IntPtr information,uint length);
-    [DllImport("kernel32.dll")]static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
-    [DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);
-    internal static IntPtr Create(){var handle=CreateJobObject(IntPtr.Zero,null);if(handle==IntPtr.Zero)return handle;int size=IntPtr.Size==8?144:112;var data=Marshal.AllocHGlobal(size);try{for(int i=0;i<size;i++)Marshal.WriteByte(data,i,0);Marshal.WriteInt32(data,16,0x2000);if(!SetInformationJobObject(handle,9,data,(uint)size)){CloseHandle(handle);return IntPtr.Zero;}return handle;}finally{Marshal.FreeHGlobal(data);}}
-    internal static void Assign(IntPtr job,IntPtr process){if(job!=IntPtr.Zero)AssignProcessToJobObject(job,process);}
-    internal static void Close(IntPtr job){if(job!=IntPtr.Zero)CloseHandle(job);}
+    public string Error="",AccountVersion="",LogToken=null; public string[] Logs=new string[0];
 }
 internal static class ControlClient {
-    internal static Snapshot Send(string action,Settings settings=null) {
-        using(var pipe=new NamedPipeClientStream(".",App.PipeName,PipeDirection.InOut,PipeOptions.None)) {
-            pipe.Connect(1200);
-            using(var writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true){AutoFlush=true})
-            using(var reader=new StreamReader(pipe,new UTF8Encoding(false),false,4096,true)) {writer.WriteLine(settings==null?action:new JavaScriptSerializer().Serialize(new ConnectRequest{Action=action,Settings=settings}));var read=reader.ReadLineAsync();if(!read.Wait(2000))throw new System.TimeoutException();return new JavaScriptSerializer().Deserialize<Snapshot>(read.Result);}
+    static readonly object gate=new object();
+    internal static Snapshot Send(string action,Settings settings=null,string token=null,int trace=0){
+        lock(gate){
+            if(action=="connect"&&settings!=null&&settings.Remember)
+                settings=new Settings{AccountVersion=settings.AccountVersion}; // saved secrets stay with the owner
+            return Exchange(action,settings,token,trace);
+        }
+    }
+    static Snapshot Exchange(string action,Settings settings,string token,int trace=0){
+        string name=App.PipeName;
+        var rights=PipeAccessRights.ReadWrite|PipeAccessRights.Synchronize;
+        using(var pipe=new NamedPipeClientStream(".",name,rights,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification,HandleInheritability.None)) {
+            pipe.Connect(1800);
+            Native.VerifyServer(pipe);
+            var json=new JavaScriptSerializer{MaxJsonLength=65536};
+            byte[] payload=Encoding.UTF8.GetBytes(json.Serialize(new{Action=action,Settings=settings,Token=token??"",Trace=trace})+"\n");
+            try{
+                if(payload.Length>=65536)throw new InvalidDataException();
+                if(!pipe.WriteAsync(payload,0,payload.Length).Wait(2500))throw new System.TimeoutException();
+            }finally{Array.Clear(payload,0,payload.Length);}
+            using(var reader=new StreamReader(pipe,new UTF8Encoding(false,true),false,4096,true)){
+                var read=reader.ReadLineAsync();
+                if(!read.Wait(5500))throw new System.TimeoutException();
+                var reply=json.Deserialize<Snapshot>(read.Result);
+                if(reply==null||String.IsNullOrEmpty(reply.Version))throw new InvalidDataException();
+                if(!String.IsNullOrEmpty(reply.Error))throw new InvalidOperationException(reply.Error);
+                return reply;
+            }
         }
     }
 }
-internal sealed class ConnectRequest {public string Action;public Settings Settings;}
 
 internal static class Installer {
-    internal static void Install(string bootstrap) {
-        var s=App.Json.Deserialize<Settings>(Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(bootstrap),null,DataProtectionScope.CurrentUser)));
-        if(s.OwnerSid!=WindowsIdentity.GetCurrent().User.Value)throw new InvalidOperationException("请使用当前账号的管理员权限确认");
-        StopOwn();
-        SecureDirectory(App.Root,s.OwnerSid,false);SecureDirectory(App.Bin,s.OwnerSid,false);SecureDirectory(App.Data,s.OwnerSid,true);SecureJournal(s.OwnerSid);
-        string exe=Path.Combine(App.Bin,"CampusLink.exe");File.Copy(Assembly.GetExecutingAssembly().Location,exe,true);App.ExtractCore(App.Bin);
-        File.WriteAllText(Path.Combine(App.Bin,"owner.sid"),s.OwnerSid,Encoding.ASCII);
-        int previous=2;string rollback=Path.Combine(App.Bin,"original-service-start.txt");
-        if(File.Exists(rollback))Int32.TryParse(File.ReadAllText(rollback),out previous);
-        else {using(var key=Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Services\\ESurfingSvr")){if(key!=null)previous=Convert.ToInt32(key.GetValue("Start",2));}File.WriteAllText(rollback,previous.ToString());}
-        Store.Save(s,true);
-        try {
-            foreach(var p in Process.GetProcessesByName("ESurfingClient")){try{p.Kill();p.WaitForExit(3000);}catch{}p.Dispose();}
-            try{using(var old=new ServiceController("ESurfingSvr")){if(old.Status!=ServiceControllerStatus.Stopped){old.Stop();old.WaitForStatus(ServiceControllerStatus.Stopped,TimeSpan.FromSeconds(20));}}}catch{}
-            Native.SetStartup("ESurfingSvr",3);
-            Native.Install(exe);
-            using(var service=new ServiceController(App.ServiceName)){service.Start();service.WaitForStatus(ServiceControllerStatus.Running,TimeSpan.FromSeconds(20));}
-        }catch{Native.SetStartup("ESurfingSvr",(uint)previous);throw;}
+    internal static string Owner {get{return Path.Combine(App.Bin,"owner.sid");}}
+    internal static string Executable {get{return Path.Combine(App.Bin,"lunagi-service.exe");}}
+    internal static void RequireAdministrator(){
+        if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+            throw new UnauthorizedAccessException("请使用当前账号的管理员权限确认");
     }
-    internal static void SecureJournal(string owner){
-        string dir=Journal.Folder(true);
-        SecureDirectory(dir,owner,false,true);
+    internal static void CheckFolder(string path){
+        var dir=new DirectoryInfo(path);
+        if(!dir.Exists||(dir.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("服务目录异常");
+        var acl=dir.GetAccessControl();
+        if(!acl.AreAccessRulesProtected||!acl.GetOwner(typeof(SecurityIdentifier)).Equals(new SecurityIdentifier("S-1-5-32-544")))
+            throw new UnauthorizedAccessException("服务目录权限异常");
     }
-    internal static void SecureDirectory(string path,string owner,bool writable,bool journal=false) {
-        Directory.CreateDirectory(path);var acl=new DirectorySecurity();acl.SetAccessRuleProtection(true,false);
+    internal static void CheckOwner(){
+        RequireAdministrator();
+        CheckFolder(App.Root);CheckFolder(App.Bin);CheckFolder(App.Data);CheckFolder(Journal.Folder(true));
+        if(File.ReadAllText(Owner)!=WindowsIdentity.GetCurrent().User.Value)throw new UnauthorizedAccessException("请使用安装账号确认");
+        using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\"+App.ServiceName)){
+            if(key==null||!String.Equals(key.GetValue("ImagePath") as string,"\""+Executable+"\" --service",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("服务路径不符");
+        }
+    }
+    static void SecureDirectory(string path,string owner,bool data){
+        if(Directory.Exists(path)||File.Exists(path))throw new IOException("安装目录已存在，请先检查上次安装");
+        var acl=new DirectorySecurity();acl.SetAccessRuleProtection(true,false);
+        acl.SetOwner(new SecurityIdentifier("S-1-5-32-544"));
         var inherit=InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit;
         foreach(var sid in new[]{"S-1-5-18","S-1-5-32-544"})acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid),FileSystemRights.FullControl,inherit,PropagationFlags.None,AccessControlType.Allow));
-        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier("S-1-5-19"),journal?FileSystemRights.Modify:FileSystemRights.ReadAndExecute,inherit,PropagationFlags.None,AccessControlType.Allow));
-        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(owner),writable?FileSystemRights.Modify:FileSystemRights.ReadAndExecute,inherit,PropagationFlags.None,AccessControlType.Allow));
-        new DirectoryInfo(path).SetAccessControl(acl);
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier("S-1-5-19"),data?FileSystemRights.Modify:FileSystemRights.ReadAndExecute,inherit,PropagationFlags.None,AccessControlType.Allow));
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(owner),FileSystemRights.ReadAndExecute,inherit,PropagationFlags.None,AccessControlType.Allow));
+        Directory.CreateDirectory(path,acl);CheckFolder(path);
     }
-    static void StopOwn(){try{using(var s=new ServiceController(App.ServiceName)){if(s.Status!=ServiceControllerStatus.Stopped){s.Stop();s.WaitForStatus(ServiceControllerStatus.Stopped,TimeSpan.FromSeconds(35));}}}catch(InvalidOperationException){}}
-    internal static void Remove(){StopOwn();Native.Remove();int old=2;string path=Path.Combine(App.Bin,"original-service-start.txt");if(File.Exists(path))Int32.TryParse(File.ReadAllText(path),out old);Native.SetStartup("ESurfingSvr",(uint)old);}
+    static void Recovery(string args){
+        using(var p=Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"sc.exe"),args){UseShellExecute=false,CreateNoWindow=true})){
+            if(!p.WaitForExit(10000)||p.ExitCode!=0)throw new IOException("服务恢复设置失败");
+        }
+    }
+    internal static void Install(string owner) {
+        RequireAdministrator();
+        App.EnsureOldStopped(true);
+        if(owner!=WindowsIdentity.GetCurrent().User.Value||!Native.ServiceAbsent())throw new UnauthorizedAccessException("请使用当前账号安装");
+        var s=Store.Read(false);
+        string revision=s.AccountVersion;
+        s.OwnerSid=owner;
+        s.Automatic=false;
+        if(String.IsNullOrEmpty(revision))s.AccountVersion=Guid.NewGuid().ToString("D");
+        SecureDirectory(App.Root,s.OwnerSid,false);
+        bool registered=false;
+        try{
+            SecureDirectory(App.Bin,s.OwnerSid,false);SecureDirectory(App.Data,s.OwnerSid,true);SecureDirectory(Journal.Folder(true),s.OwnerSid,true);
+            App.ExtractCore(App.Bin);
+            File.WriteAllText(Owner,s.OwnerSid,Encoding.ASCII);
+            Store.Bootstrap(s);
+            Native.Install(Executable);registered=true;
+            Recovery("failure "+App.ServiceName+" reset= 86400 actions= restart/5000/restart/30000/restart/60000");
+            Recovery("failureflag "+App.ServiceName+" 1");
+            using(var service=new ServiceController(App.ServiceName)){
+                service.Start();Updater.WaitReady(service,true);
+            }
+            if(!String.IsNullOrEmpty(revision))Store.RetirePortable(revision);
+        }catch{
+            if(registered){using(var svc=new ServiceController(App.ServiceName))Updater.Stop(svc);Native.Remove();}
+            Cleanup();throw;
+        }
+    }
+    static void Cleanup(){
+        // Only application-owned files in verified directories; never follow directory links.
+        foreach(string dir in new[]{App.Data,Journal.Folder(true),App.Bin}){
+            if(!Directory.Exists(dir))continue;
+            CheckFolder(dir);
+            foreach(string file in Directory.GetFiles(dir)){
+                var leaf=Path.GetFileName(file);
+                if(leaf=="settings.dat"||leaf=="route.dat"||leaf=="owner.sid"||leaf=="lunagi-service.exe"||leaf=="previous.exe"||
+                   leaf=="previous.sha256"||leaf=="update.pending"||leaf=="next.exe"||leaf.StartsWith("events-")||leaf.EndsWith(".tmp"))File.Delete(file);
+            }
+            if(Directory.GetFileSystemEntries(dir).Length==0)Directory.Delete(dir);
+        }
+        if(Directory.GetFileSystemEntries(App.Root).Length==0)Directory.Delete(App.Root);
+    }
+    internal static void Remove(){
+        CheckOwner();Store.RetirePortable(null);
+        using(var svc=new ServiceController(App.ServiceName))Updater.Stop(svc);
+        Native.Remove();Cleanup();
+    }
 }
 internal static class Native {
+    [DllImport("kernel32.dll")]static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
+    [DllImport("advapi32.dll")]static extern bool QueryServiceStatusEx(IntPtr service,int level,[Out]uint[] status,int size,out int needed);
+    internal static void VerifyServer(NamedPipeClientStream pipe){
+        uint pid;int needed;var status=new uint[9];
+        var manager=OpenSCManager(null,null,1);var svc=OpenService(manager,App.ServiceName,4);
+        try{
+            if(svc==IntPtr.Zero||!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid)||pid==0||
+                !QueryServiceStatusEx(svc,0,status,36,out needed)||status[7]!=pid)throw new UnauthorizedAccessException();
+        }finally{if(svc!=IntPtr.Zero)CloseServiceHandle(svc);if(manager!=IntPtr.Zero)CloseServiceHandle(manager);}
+    }
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr OpenSCManager(string machine,string database,uint access);
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr OpenService(IntPtr manager,string name,uint access);
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr CreateService(IntPtr manager,string name,string display,uint access,uint type,uint start,uint error,string binary,string group,IntPtr tag,string dependencies,string account,string password);
-    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool ChangeServiceConfig(IntPtr service,uint type,uint start,uint error,string binary,string group,IntPtr tag,string dependencies,string account,string password,string display);
     [DllImport("advapi32.dll",SetLastError=true)]static extern bool DeleteService(IntPtr service);
     [DllImport("advapi32.dll")]static extern bool CloseServiceHandle(IntPtr handle);
+    internal static bool ServiceAbsent(){
+        var manager=OpenSCManager(null,null,1);
+        if(manager==IntPtr.Zero)return false;
+        try{
+            var handle=OpenService(manager,App.ServiceName,4);
+            if(handle==IntPtr.Zero)return Marshal.GetLastWin32Error()==1060;
+            CloseServiceHandle(handle);return false;
+        }finally{CloseServiceHandle(manager);}
+    }
     internal static void Install(string exe) {
         var manager=OpenSCManager(null,null,3);if(manager==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
         IntPtr service=IntPtr.Zero;
-        try{string binary="\""+exe+"\" --service";service=OpenService(manager,App.ServiceName,0xF01FF);
-            if(service==IntPtr.Zero)service=CreateService(manager,App.ServiceName,"CampusLink 校园网自动连接",0xF01FF,0x10,2,1,binary,null,IntPtr.Zero,"Tcpip\0\0","NT AUTHORITY\\LocalService",null);
-            else if(!ChangeServiceConfig(service,0xffffffff,2,1,binary,null,IntPtr.Zero,"Tcpip\0\0","NT AUTHORITY\\LocalService",null,null))throw new Win32Exception(Marshal.GetLastWin32Error());
+        try{string binary="\""+exe+"\" --service";
+            service=CreateService(manager,App.ServiceName,"Lunagi · 月澜校园网服务",0xF01FF,0x10,2,1,binary,null,IntPtr.Zero,"Tcpip\0\0","NT AUTHORITY\\LocalService",null);
             if(service==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
         }finally{if(service!=IntPtr.Zero)CloseServiceHandle(service);CloseServiceHandle(manager);}
     }
-    internal static void SetStartup(string name,uint mode){var manager=OpenSCManager(null,null,1);if(manager==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());var service=OpenService(manager,name,2);try{if(service==IntPtr.Zero){if(Marshal.GetLastWin32Error()==1060)return;throw new Win32Exception(Marshal.GetLastWin32Error());}if(!ChangeServiceConfig(service,0xffffffff,mode,0xffffffff,null,null,IntPtr.Zero,null,null,null,null))throw new Win32Exception(Marshal.GetLastWin32Error());}finally{if(service!=IntPtr.Zero)CloseServiceHandle(service);CloseServiceHandle(manager);}}
-    internal static void Remove(){var manager=OpenSCManager(null,null,1);var service=OpenService(manager,App.ServiceName,0x10000);try{if(service!=IntPtr.Zero&&!DeleteService(service))throw new Win32Exception(Marshal.GetLastWin32Error());}finally{if(service!=IntPtr.Zero)CloseServiceHandle(service);if(manager!=IntPtr.Zero)CloseServiceHandle(manager);}}
+    internal static void Remove(){var manager=OpenSCManager(null,null,1);var service=OpenService(manager,App.ServiceName,0x10000);try{if(service==IntPtr.Zero||!DeleteService(service))throw new Win32Exception(Marshal.GetLastWin32Error());}finally{if(service!=IntPtr.Zero)CloseServiceHandle(service);if(manager!=IntPtr.Zero)CloseServiceHandle(manager);}}
 }
+

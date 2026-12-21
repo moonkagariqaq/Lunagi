@@ -3,177 +3,149 @@ package main
 import (
 	"esurfing/cipher"
 	"fmt"
+	"github.com/google/uuid"
 	"strings"
-	"sync"
 )
 
-// Session manages the encryption cipher for the current connection.
+// Only the authentication loop owns the cipher. Exit checks never access it.
 type Session struct {
-	mu             sync.RWMutex
-	initialized    bool
-	cipher         cipher.Cipher
-	candidates     []cipher.Cipher
-	candidateIndex int
-	algoID         string
+	cipher cipher.Cipher
+	algoID string
 }
 
-func NewSession() *Session {
-	return &Session{}
+const windowsObservedID = "0A4E0BB5-A13D-4FB1-A5C5-D78F1D92CE64"
+const windowsLongFieldID = "D245DD7B-900F-456C-9ED5-8C094E8E240C"
+
+type negotiationFrame struct {
+	candidate                bool
+	profile, version, reason string
+	keyBytes, size           int
 }
 
-// Initialize parses the ZSM response bytes and initializes the cipher.
+func (f negotiationFrame) windowsFamily(legacy bool) bool {
+	return f.version == "001" || (legacy && f.version != "")
+}
+
+func (f negotiationFrame) supportedWindowsEnvelope(legacy bool) bool {
+	// parseNegotiation already validated the declared field bounds and
+	// canonical UUID. In the explicit legacy dialect, the first field is
+	// opaque metadata, not an input to the locally mapped cipher.
+	return f.windowsFamily(legacy) && (legacy || f.keyBytes == 64)
+}
+
+// parseNegotiation follows the old bounded Pascal field layout, not a free
+// search for an identifier inside a downloaded container or error document.
+func parseNegotiation(zsm []byte, legacy bool) negotiationFrame {
+	f := negotiationFrame{size: len(zsm), reason: "short_header"}
+	if len(zsm) < 4 {
+		return f
+	}
+	if zsm[0] >= '0' && zsm[0] <= '9' && zsm[1] >= '0' && zsm[1] <= '9' && zsm[2] >= '0' && zsm[2] <= '9' {
+		f.version = string(zsm[:3])
+	}
+	f.keyBytes = int(zsm[3])
+	end := 4 + f.keyBytes
+	if end > len(zsm) {
+		f.reason = "first_field_truncated"
+		return f
+	}
+	if end < len(zsm) && zsm[end] == 36 && len(zsm) >= end+37 {
+		if id, ok := canonicalProfile(zsm[end+1 : end+37]); ok {
+			f.profile, f.reason = id, ""
+			return f
+		}
+	}
+	// The historical parser accepts a UUID in its first Pascal field.
+	// Reuse only for versioned legacy frames; do not override a malformed
+	// declared second UUID or weaken the standard Windows profile boundary.
+	if legacy && f.windowsFamily(true) && f.keyBytes == 36 &&
+		(end == len(zsm) || zsm[end] != 36) {
+		if id, ok := canonicalProfile(zsm[4:end]); ok {
+			f.profile, f.reason = id, ""
+			return f
+		}
+	}
+	switch {
+	case end == len(zsm) || zsm[end] != 36:
+		f.reason = "missing_uuid_field"
+	case len(zsm) < end+37:
+		f.reason = "uuid_truncated"
+	default:
+		f.reason = "invalid_uuid"
+	}
+	return f
+}
+
+func canonicalProfile(raw []byte) (string, bool) {
+	if len(raw) != 36 || uuid.Validate(string(raw)) != nil {
+		return "", false
+	}
+	return strings.ToUpper(string(raw)), true
+}
+
+// Initialize retains the default HTTPS and anonymous probe behavior.
 func (s *Session) Initialize(zsm []byte) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.initialized = s.load(zsm)
+	s.initialize(zsm, false)
 }
 
-func isUUIDText(s string) bool {
-	if len(s) != 36 {
-		return false
+func (s *Session) initialize(zsm []byte, legacy bool) negotiationFrame {
+	s.Free()
+	f := parseNegotiation(zsm, legacy)
+	if f.reason != "" {
+		return f
 	}
-	for i := 0; i < 36; i++ {
-		c := s[i]
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if c != '-' {
-				return false
-			}
-		} else {
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-				return false
-			}
-		}
+	if cipher.IsWindowsProfile(f.profile) && !f.supportedWindowsEnvelope(legacy) {
+		f.reason = "unsupported_windows_frame"
+		return f
 	}
-	return true
-}
-
-func readPascalString(data []byte, offset *int) (string, bool) {
-	if *offset >= len(data) {
-		return "", false
+	c, err := cipher.NewCipher(f.profile)
+	if err != nil && legacy {
+		c, err = cipher.WindowsCandidate(f.profile, zsm)
+		f.candidate = err == nil
 	}
-	strLen := int(data[*offset])
-	*offset++
-	if *offset+strLen > len(data) {
-		return "", false
-	}
-	str := string(data[*offset : *offset+strLen])
-	*offset += strLen
-	return str, true
-}
-
-// extractAlgoIDFromZSM 提取 ZSM 中的算法 UUID，与 BadGhost520/ESurfingClient-CVersion 保持一致
-func extractAlgoIDFromZSM(zsm []byte) (string, bool) {
-	if len(zsm) < 5 {
-		return "", false
-	}
-
-	// 1. 尝试从 offset = 3 解析两个 Pascal string
-	offset := 3
-	str1, ok1 := readPascalString(zsm, &offset)
-	if ok1 {
-		str2, ok2 := readPascalString(zsm, &offset)
-		if ok2 && isUUIDText(str2) {
-			return strings.ToUpper(str2), true
-		}
-		if isUUIDText(str1) {
-			return strings.ToUpper(str1), true
-		}
-	}
-
-	// 2. 回退机制：从末尾去除空白与 null 字符，检查尾部 36 字符是否为 UUID
-	end := len(zsm)
-	for end > 0 {
-		c := zsm[end-1]
-		if c == '\n' || c == '\r' || c == '\x00' || c == ' ' || c == '\t' {
-			end--
-			continue
-		}
-		break
-	}
-	if end >= 36 {
-		tail := string(zsm[end-36 : end])
-		if isUUIDText(tail) {
-			return strings.ToUpper(tail), true
-		}
-	}
-
-	return "", false
-}
-
-func (s *Session) load(zsm []byte) bool {
-	if len(zsm) == 0 {
-		return false
-	}
-
-	algoID, ok := extractAlgoIDFromZSM(zsm)
-	if !ok {
-		report("diagnostic", fmt.Sprintf("认证算法数据：%d 字节", len(zsm)))
-		return false
-	}
-	report("algorithm", "服务器算法标识："+algoID)
-
-	c, err := cipher.NewCipher(algoID)
-	s.candidates = nil
-	s.candidateIndex = 0
 	if err != nil {
-		s.candidates, err = cipher.NewWindowsZSMCiphers(zsm)
-		if err != nil {
-			report("error", "Windows 动态算法解析失败。")
-			return false
+		if f.supportedWindowsEnvelope(legacy) {
+			f.reason = "unmapped_profile"
+		} else {
+			f.reason = "unsupported_frame_family"
 		}
-		c = s.candidates[0]
+		return f
 	}
-	s.cipher = c
-	report("algorithm", fmt.Sprintf("已加载动态算法：%T", c))
-	s.algoID = algoID
-	return true
-}
-
-func (s *Session) NextCipher() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.candidateIndex+1 >= len(s.candidates) {
-		return false
-	}
-	s.candidateIndex++
-	s.cipher = s.candidates[s.candidateIndex]
-	report("status", "正在校验 Windows 算法的层次顺序；尚未提交密码。")
-	return true
+	s.cipher, s.algoID = c, f.profile
+	return f
 }
 
 func (s *Session) IsInitialized() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.initialized
+	return s.cipher != nil
 }
 
 func (s *Session) Encrypt(text string) (string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.cipher == nil {
 		return "", fmt.Errorf("cipher not initialized")
 	}
-	return s.cipher.Encrypt(text), nil
+	out := s.cipher.Encrypt(text)
+	if out == "" {
+		return "", fmt.Errorf("cipher returned empty Encrypt output")
+	}
+	return out, nil
 }
 
 func (s *Session) Decrypt(hexStr string) (string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.cipher == nil {
 		return "", fmt.Errorf("cipher not initialized")
 	}
-	return s.cipher.Decrypt(hexStr), nil
+	out := s.cipher.Decrypt(hexStr)
+	if out == "" {
+		return "", fmt.Errorf("cipher returned empty Decrypt output")
+	}
+	return out, nil
 }
 
 func (s *Session) GetAlgoID() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return s.algoID
 }
 
 func (s *Session) Free() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.initialized = false
+	s.algoID = ""
 	s.cipher = nil
 }

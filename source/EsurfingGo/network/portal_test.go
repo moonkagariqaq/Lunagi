@@ -1,123 +1,171 @@
 package network
 
 import (
-	"fmt"
+	"context"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
-func TestRouterWANRefreshedBeforeEachDetection(t *testing.T) {
-	oldURL, oldProbes, oldLocal, oldAuto := captiveURLPrimary, portalProbeURLs, portalLocalIP, portalAutoIP
-	defer func() {
-		captiveURLPrimary, portalProbeURLs, portalLocalIP, portalAutoIP = oldURL, oldProbes, oldLocal, oldAuto
-	}()
-	wan := "100.2.10.20"
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			t.Error("discovery must not submit credentials")
-		}
-		switch r.URL.Path {
-		case "/probe":
-			fmt.Fprintf(w, `<script>window.location.href = '/landing?wlanuserip=%s&amp;wlanacip=119.146.175.80';</script>`, wan)
-		case "/entry":
-			if got := r.URL.Query().Get("wlanuserip"); got != wan {
-				t.Errorf("used stale/LAN address %q, want %q", got, wan)
-			}
-			fmt.Fprintf(w, `%s<config><auth-url>%s/auth</auth-url><ticket-url><![CDATA[%s/ticket?%s]]></ticket-url></config>%s`, portalStartTag, server.URL, server.URL, r.URL.RawQuery, portalEndTag)
-		default:
-			t.Errorf("unexpected discovery path %s", r.URL.Path)
-		}
-	}))
-	defer server.Close()
-	captiveURLPrimary = server.URL + "/entry"
-	portalProbeURLs = []string{server.URL + "/probe"}
-	SetPortalDiscovery("192.168.1.101", true)
-	for _, nextWAN := range []string{"100.2.10.20", "100.2.30.40"} {
-		wan = nextWAN
-		got := DetectConfigWithClient(NewHTTPClient(&testState{}), &testState{}, false)
-		if got.Status != StatusRequireAuthorization || got.UserIP != wan || got.AcIP != "119.146.175.80" {
-			t.Fatalf("unexpected config: %+v", got)
-		}
-	}
-}
+type portalProbe func(*http.Request) (*http.Response, error)
 
-func TestPortalDiscoveryFallbackAndDirectConnection(t *testing.T) {
-	oldProbes, oldLocal, oldAuto := portalProbeURLs, portalLocalIP, portalAutoIP
-	defer func() { portalProbeURLs, portalLocalIP, portalAutoIP = oldProbes, oldLocal, oldAuto }()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
-	defer server.Close()
-	portalProbeURLs = []string{server.URL}
-	for _, tc := range []struct {
-		name, local, manual, want string
-		auto, fail                bool
+func (p portalProbe) RoundTrip(r *http.Request) (*http.Response, error) { return p(r) }
+
+const signIn = "http://192.0.2.12:7001/index.cgi"
+const ac = "wlanacip=192.0.2.1"
+const user = "&wlanuserip=192.0.2.2"
+const redirect = signIn + "?" + ac + user
+
+func TestSingle6Portal(t *testing.T) {
+	entry, _ := url.Parse(signIn)
+	for _, s := range []struct {
+		name, a, b, query string
+		online            bool
 	}{
-		{"already online manual fallback", "192.168.1.101", "100.2.1.2", "100.2.1.2", true, false},
-		{"LAN is never guessed", "192.168.1.101", "", "", true, true},
-		{"manual wins over direct adapter", "100.2.9.8", "100.2.1.2", "100.2.1.2", true, false},
-		{"manual opt out", "192.168.1.101", "100.2.1.2", "100.2.1.2", false, false},
-		{"invalid manual", "192.168.1.101", "not-an-ip", "", false, true},
+		{"public", "204", "204", "", true},
+		{"portal", redirect, redirect + "&token=discard", ac + user, false},
+		{"late-public", redirect, "late-204", "", true},
+		{"early-public", "204", redirect, "", true},
+		{"public-stalled", "timeout", "204", "", true},
+		{"partial", redirect, "timeout", ac + user, false},
+		{"backup-only", "failure", redirect, ac + user, false},
+		{"primary-only", redirect, "failure", ac + user, false},
+		{"ac-unavailable", signIn + "?" + ac, "failure", ac, false},
+		{"ac-mixed-reverse", signIn + "?" + ac, redirect, ac + user, false},
+		{"ac-elsewhere", signIn + "?wlanacip=192.0.2.3", redirect, "", false},
+		{"broken-url", "http://[bad", redirect, "", false},
+		{"mismatched-alone", "failure", "http://example.org/landing?" + ac + user, "", false},
+		{"mismatched-ac", "http://example.org/landing?" + ac, "http://example.org/landing?" + ac, "", false},
+		{"same-alias", "https://portal.example.org/landing?" + ac + user, "https://portal.example.org/landing?" + ac + user + "&unused=secret", ac + user, false},
+		{"different-alias", "https://portal.example.org/landing?" + ac + user, "https://portal2.example.org/landing?" + ac + user, "", false},
+		{"alias-conflict", "https://portal.example.org/landing?" + ac + user, "https://portal.example.org/landing?" + ac + user + "1", "", false},
+		{"cancel-partial", redirect, "timeout", "", false},
+		{"both-stalled", "timeout", "timeout", "", false},
+		{"unknown-page", "200", redirect, "", false},
+		{"ac-only", signIn + "?" + ac, signIn + "?" + ac, ac, false},
+		{"missing-ip", redirect, signIn + "?" + ac, ac + user, false},
+		{"conflicting-ip", redirect, redirect + "1", "", false},
+		{"foreign", redirect, "http://192.0.2.13:7001/index.cgi?" + ac + user, "", false},
+		{"spoof", "http://192.0.2.12:7001@other.invalid/?" + ac + user, redirect, "", false},
+		{"other-path", signIn + "2?" + ac + user, redirect, "", false},
+		{"extra-location", "duplicate", redirect, "", false},
+		{"fragment", redirect + "#x", redirect, "", false},
+		{"duplicate-user", redirect + user, redirect + user, "", false},
+		{"duplicate-ac", redirect + "&" + ac, redirect, "", false},
+		{"loopback", signIn + "?wlanacip=127.0.0.1" + user, redirect, "", false},
+		{"malformed", signIn + "?" + ac + "&wlanuserip=bad", signIn + "?" + ac + "&wlanuserip=bad", "", false},
+		{"no-query", signIn, signIn, "", false},
+		{"too-long", redirect + strings.Repeat("x", 2048), redirect, "", false},
+		{"cancel", "timeout", "timeout", "", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			SetPortalDiscovery(tc.local, tc.auto)
-			raw := "http://121.8.177.212:7001/index.cgi"
-			if tc.manual != "" {
-				raw += "?wlanuserip=" + tc.manual
-			}
-			resolved, err := resolvePortalEntry(server.Client(), raw)
-			if (err != nil) != tc.fail {
-				t.Fatalf("error=%v, expected fail=%v", err, tc.fail)
-			}
-			if err == nil {
-				u, _ := url.Parse(resolved)
-				if u.Query().Get("wlanuserip") != tc.want {
-					t.Fatalf("wrong IP: %s", resolved)
+		t.Run(s.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if s.name == "cancel-partial" {
+					time.AfterFunc(100*time.Millisecond, cancel)
 				}
-			}
+				if s.name == "cancel" {
+					time.AfterFunc(10*time.Millisecond, cancel)
+				}
+				var calls atomic.Int32
+				start := time.Now()
+				result := PortalQuery(ctx, portalProbe(func(r *http.Request) (*http.Response, error) {
+					calls.Add(1)
+					if r.Method != "GET" || r.Body != nil || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+						t.Error("not anonymous")
+					}
+					value := s.a
+					switch r.URL.String() {
+					case monitorTargets[0]:
+					case monitorTargets[1]:
+						value = s.b
+					default:
+						t.Error("followed redirect or used HTTPS")
+					}
+					h := http.Header{}
+					status := 302
+					switch value {
+					case "204":
+						status = 204
+					case "late-204":
+						time.Sleep(2250 * time.Millisecond)
+						status = 204
+					case "200":
+						status = 200
+					case "failure":
+						return nil, http.ErrHandlerTimeout
+					case "timeout":
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					case "duplicate":
+						h["Location"] = []string{redirect, redirect}
+					default:
+						select {
+						case <-time.After(25 * time.Millisecond):
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						}
+						h.Set("Location", value)
+					}
+					return &http.Response{StatusCode: status, Request: r, Body: http.NoBody, Header: h}, nil
+				}), entry)
+				got, online := result.Query, result.Public
+				if (s.name == "same-alias") != result.RequireEcho || strings.ContainsAny(result.Detail, ".?=:/") || strings.Contains(result.Detail, "secret") {
+					t.Fatal("unverified or unredacted hint", result)
+				}
+				d := time.Since(start)
+				synctest.Wait()
+				if got != s.query || online != s.online || calls.Load() > 2 || d > 4*time.Second || s.name == "portal" && d != 50*time.Millisecond || s.a == "204" && calls.Load() != 1 || s.name == "cancel" && d != 10*time.Millisecond {
+					t.Fatal(got, online, calls.Load(), d)
+				}
+				t.Log("discovery", d, "public", online, "portal", got != "")
+			})
 		})
 	}
 }
 
-func TestProbeReadsHTTPRedirectAndTicketConfig(t *testing.T) {
-	for _, mode := range []string{"redirect", "ticket"} {
-		t.Run(mode, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if mode == "redirect" && r.URL.Path == "/" {
-					http.Redirect(w, r, "/portal?wlanuserip=100.2.3.4", 302)
-					return
+func TestSingle13PrimaryAndBackup(t *testing.T) {
+	for _, tc := range []string{"public", "primary-stall", "primary-dns", "dual-landing", "landing-dns", "late-public"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				entry, _ := url.Parse(signIn)
+				var calls atomic.Int32
+				start := time.Now()
+				got := PortalQuery(t.Context(), portalProbe(func(r *http.Request) (*http.Response, error) {
+					calls.Add(1)
+					primary := r.URL.String() == monitorTargets[0]
+					if primary && tc == "primary-stall" {
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					if primary && tc == "primary-dns" || !primary && tc == "landing-dns" {
+						return nil, &net.DNSError{Err: "fixture"}
+					}
+					if !primary && tc == "late-public" {
+						time.Sleep(2 * time.Second)
+					}
+					if tc == "public" || !primary && (tc == "primary-stall" || tc == "primary-dns" || tc == "late-public") {
+						return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+					}
+					return &http.Response{StatusCode: 302, Body: http.NoBody, Header: http.Header{"Location": {"https://fixture.invalid/start?" + ac + user}}}, nil
+				}), entry)
+				d := time.Since(start)
+				synctest.Wait()
+				expected := int32(2)
+				if tc == "public" {
+					expected = 1
 				}
-				if mode == "ticket" {
-					fmt.Fprint(w, `<ticket-url><![CDATA[http://campus.test/ticket?wlanuserip=100.2.3.4]]></ticket-url>`)
+				if calls.Load() != expected || got.RequireEcho != (tc == "dual-landing") || got.Complete() != (tc == "dual-landing") || got.Public != (tc != "dual-landing" && tc != "landing-dns") || tc == "primary-stall" && d > 200*time.Millisecond {
+					t.Fatal(calls.Load(), got, d)
 				}
-			}))
-			defer server.Close()
-			found, online := probePortalIP(server.Client(), server.URL)
-			if found == nil || online || found.Query().Get("wlanuserip") != "100.2.3.4" {
-				t.Fatalf("found=%v online=%v", found, online)
-			}
+				t.Logf("HTTP=%d elapsed=%v public=%t pair=%t", calls.Load(), d, got.Public, got.Complete())
+			})
 		})
-	}
-}
-
-func TestExplicitManualAddressNeverProbesOrChangesAC(t *testing.T) {
-	oldProbes, oldLocal, oldAuto := portalProbeURLs, portalLocalIP, portalAutoIP
-	defer func() { portalProbeURLs, portalLocalIP, portalAutoIP = oldProbes, oldLocal, oldAuto }()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("manual address must bypass discovery")
-		w.WriteHeader(500)
-	}))
-	defer server.Close()
-	portalProbeURLs = []string{server.URL}
-	SetPortalDiscovery("192.168.1.101", true)
-	raw := "http://campus.test/entry?wlanuserip=100.2.3.4&wlanacip=119.146.175.80"
-	got, err := resolvePortalEntry(server.Client(), raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, _ := url.Parse(got)
-	if u.Query().Get("wlanuserip") != "100.2.3.4" || u.Query().Get("wlanacip") != "119.146.175.80" {
-		t.Fatalf("manual config modified: %s", got)
 	}
 }
