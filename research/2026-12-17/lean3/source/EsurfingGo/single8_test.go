@@ -198,3 +198,52 @@ func TestSingle8LateHTTPReply(t *testing.T) {
 		t.Fatal("late response consumed or replayed")
 	}
 }
+
+func TestUnsentLogout(t *testing.T) {
+	for _, mode := range []string{"retry", "connect", "queued", "expire", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := &simulated{}
+				l.onEnd = func(ctx context.Context) logoutReport {
+					if l.ended == 1 {
+						<-ctx.Done()
+						return logoutReport{ack: notSent}
+					}
+					return logoutReport{ack: acknowledged}
+				}
+				r := run(t, newMemory(), l, true)
+				r.send(request{Action: "disconnect"})
+				if mode == "queued" {
+					r.send(request{Action: "connect"})
+				}
+				advanceClock(logoutBudget)
+				if mode != "queued" {
+					advanceClock(time.Minute)
+					if s := r.state(); s.State != "unsent" || s.Desired || l.closed != 0 || len(l.beat) != 0 || l.ended != 1 {
+						t.Fatal(s)
+					}
+				}
+				switch mode {
+				case "expire":
+					advanceClock(4 * time.Minute)
+					if s := r.state(); s.Running || l.closed != 1 || l.ended != 1 {
+						t.Fatal(s)
+					}
+					return
+				case "shutdown":
+					r.close()
+					return
+				case "connect", "queued":
+					r.send(request{Action: "connect"})
+					if s := r.state(); s.State != "online" || len(l.beat) != 1 || l.submits != 1 {
+						t.Fatal(s)
+					}
+				}
+				r.send(request{Action: "disconnect"})
+				if s := r.state(); s.Running || s.Message != string(acknowledged) || l.ended != 2 || l.closed != 1 {
+					t.Fatal(s)
+				}
+			})
+		})
+	}
+}

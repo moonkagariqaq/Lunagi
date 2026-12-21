@@ -65,7 +65,7 @@ jobs:
           $hash = (Get-FileHash (Join-Path $out 'Lunagi.exe') -Algorithm SHA256).Hash
           "$hash  Lunagi.exe" | Set-Content (Join-Path $out 'SHA256.txt') -Encoding ASCII
           @(
-            'Lunagi minimal-3 - Windows x64 development candidate',
+            'Lunagi minimal-4 - Windows x64 development candidate',
             "Source commit: $env:GITHUB_SHA",
             $scan,
             'The application contains the Windows service. First-run installation requires administrator approval.',
@@ -77,7 +77,7 @@ jobs:
       - name: Upload Windows x64 candidate
         uses: actions/upload-artifact@v4
         with:
-          name: Lunagi-minimal-3-windows-x64
+          name: Lunagi-minimal-4-windows-x64
           path: candidate/
           if-no-files-found: error
           retention-days: 14

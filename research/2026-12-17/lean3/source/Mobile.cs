@@ -271,7 +271,7 @@ internal sealed partial class MainWindow:Window {
     }
     void Home(){
         bool online=snap.State=="online",pending=snap.Desired&&!online;
-        string title=online?"已连接":snap.State=="finishing"?"等待重连":snap.State=="external"?"网络已通":snap.State=="checking"?"检查网络中":snap.State=="waiting"?WaitingTitle(snap):snap.State=="error"?"连接异常":pending?"正在连接":snap.Running&&snap.State=="idle"?"正在断开":"未连接";
+        string title=snap.State=="unsent"?"未能断开":online?"已连接":snap.State=="finishing"?"等待重连":snap.State=="external"?"网络已通":snap.State=="checking"?"检查网络中":snap.State=="waiting"?WaitingTitle(snap):snap.State=="error"?"连接异常":pending?"正在连接":snap.Running&&snap.State=="idle"?"正在断开":"未连接";
         Add(T(title,24,online?highlight:ink,true,true),5);
         int size=pending?118:148;
         var ring=new Grid{Width=size,Height=size};
@@ -291,6 +291,7 @@ internal sealed partial class MainWindow:Window {
         }
         Add(ring,16);
         elapsed=T("",online?24:14,online?ink:muted,false,true);if(online)elapsed.FontFamily=new FontFamily("Consolas");Add(elapsed,13);RefreshTime();
+        if(snap.State=="unsent")Add(B(T("重试注销",14,highlight,true,true),()=>Command(false),card,38),7);
         if(pending&&snap.State!="finishing"||developer&&snap.State=="error"){
             var group=new Uniform();
             if(pending)group.Children.Add(B(T("立即重试",14,highlight,true,true),Retry,card,38));

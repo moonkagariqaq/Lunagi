@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const release = "minimal-3"
+const release = "minimal-4"
 
 // One bounded POST. A timeout is never a server acknowledgement.
 const logoutBudget = 500 * time.Millisecond
@@ -157,7 +157,7 @@ func (e *engine) set(state, msg string) {
 	e.snap.State, e.snap.Message = state, msg
 	e.note(msg)
 	req := e.diagCommand
-	if req.Trace > 0 && ((req.Action == "connect" && (state == "online" || state == "external" || state == "rejected")) || (req.Action == "disconnect" && state == "idle" && msg != "正在停止连接")) {
+	if req.Trace > 0 && ((req.Action == "connect" && (state == "online" || state == "external" || state == "rejected")) || (req.Action == "disconnect" && (state == "idle" || state == "unsent") && msg != "正在停止连接")) {
 		at := time.Now()
 		traceEvent(req, "network_outcome_"+state, at, at.Sub(req.received).Milliseconds())
 		e.diagCommand = request{}
@@ -312,7 +312,7 @@ func (e *engine) command(req request) string {
 		connect := req.Action == "connect"
 		// An already-durable stop needs neither another protected disk write nor
 		// a new UI trace. If the previous write failed, ManualStop stays false.
-		if e.snap.Desired == connect && (connect || e.current.ManualStop) {
+		if e.snap.Desired == connect && (connect || e.current.ManualStop && e.snap.State != "unsent") {
 			if connect && e.snap.State == "external" {
 				e.check() // recheck immediately without claiming an external session
 			}
@@ -385,6 +385,8 @@ func (e *engine) command(req request) string {
 			e.temporary = s.secret()
 		}
 		switch {
+		case invalidate && e.snap.State == "unsent":
+			e.halt("idle", "设置已变更，已停止", false)
 		case restart && !s.complete():
 			e.halt("idle", "已忘记账号", false)
 		case restart:
@@ -444,6 +446,18 @@ func (e *engine) cleanup() {
 			report := l.End(ctx)
 			return func() {
 				e.note(report.detail)
+				// Only a failed dial can leave an unambiguous session to retry.
+				if report.ack == notSent && !e.stopping && !e.profileChanged && e.current.Remember {
+					e.retiring, e.paused = false, true
+					e.lost = time.Now()
+					e.beat = e.lost
+					if e.snap.Desired {
+						e.set("checking", "正在确认原会话")
+					} else {
+						e.set("unsent", "注销未发送，自动连接已停止")
+					}
+					return
+				}
 				if e.snap.Desired {
 					e.note(string(report.ack))
 				} else {
@@ -820,6 +834,15 @@ func (e *engine) advance() (next time.Time) {
 	// cycle, so a cooldown or a pending worker discards it automatically.
 	previous := e.handoff
 	e.cleanup()
+	if e.snap.State == "unsent" && !e.retiring {
+		until := e.lost.Add(5 * time.Minute)
+		if now.Before(until) {
+			return until
+		}
+		e.lost = time.Time{}
+		e.halt("idle", "注销未确认", false)
+		e.cleanup()
+	}
 	if !e.running() {
 		return
 	}
@@ -881,7 +904,11 @@ func (e *engine) loop(ctx context.Context, wake <-chan uint32) {
 			stop = nil
 			e.stopping = true
 			e.snap.Desired = false
-			e.retire(true)
+			if e.snap.State == "unsent" {
+				e.halt("idle", "注销未确认", false)
+			} else {
+				e.retire(true)
+			}
 		case idx := <-e.interfaceWake:
 			e.networkChanged(idx, false)
 			sampleInterface(idx)

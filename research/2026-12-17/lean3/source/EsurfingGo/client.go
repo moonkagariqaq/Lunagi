@@ -259,6 +259,7 @@ func (c *Client) heartbeat(ctx context.Context, ticket string) error {
 type logoutResult string
 
 const (
+	notSent      logoutResult = "注销未发送"
 	unconfirmed  logoutResult = "注销未确认"
 	acknowledged logoutResult = "注销请求已获确认"
 )
@@ -296,6 +297,9 @@ func (c *Client) Term(ctx context.Context) (logoutResult, string) {
 			if d.Status == 0 {
 				// Observed milestones only. A local write is not proof of receipt.
 				detail += fmt.Sprintf(" 已连接=%t 已写出=%t 收到首字节=%t", connected.Load(), written.Load(), firstByte.Load())
+				if !connected.Load() && !written.Load() && !firstByte.Load() {
+					return notSent, detail
+				}
 			}
 			return unconfirmed, detail
 		}
