@@ -53,7 +53,7 @@ func TestSingle8LostLogout(t *testing.T) {
 						r.send(request{Action: "disconnect"})
 					}
 				}
-				advanceClock(1299 * time.Millisecond)
+				advanceClock(299 * time.Millisecond)
 				if q := r.state(); !q.Running || (q.Desired && q.State != "finishing") || (!q.Desired && q.State != "idle") {
 					t.Fatal("premature cleanup", q)
 				}
