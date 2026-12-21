@@ -53,7 +53,7 @@ func (service) Execute(args []string, control <-chan svc.ChangeRequest, send cha
 	if err != nil {
 		return true, 1
 	}
-	running := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPowerEvent}
+	running := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptPreShutdown | svc.AcceptPowerEvent}
 	send <- running
 	if d := observer.Load(); d != nil {
 		d.event(started, "SCM start_pending")
@@ -76,6 +76,10 @@ loop:
 				break loop
 			}
 			switch m.Cmd {
+			case svc.PreShutdown:
+				// Retire our session before normal shutdown tears down the NIC.
+				diagnosticEvent("SCM preshutdown")
+				break loop
 			case svc.Stop, svc.Shutdown:
 				break loop
 			case svc.Interrogate:
