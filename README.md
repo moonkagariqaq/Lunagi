@@ -4,15 +4,15 @@
 
 ## [下载 Lunagi 4.0 Beta 1 · Windows 64 位（ZIP）](https://github.com/moonkagariqaq/Lunagi/releases/download/v4.0.0-beta.1/Lunagi-4.0.0-beta.1-windows-x64.zip)
 
-五邑大学天翼校园 · 电脑直连网线 · 非官方客户端
+天翼校园 · 电脑直连网线 
 
 解压后运行 **Lunagi.exe**，按提示安装后台服务。输入自己的校园网账号和密码，点击连接。需要开机自动联网时，在个人电脑上开启「记住密码」和「开机自动连接」。
 
 [发布说明与文件校验](https://github.com/moonkagariqaq/Lunagi/releases/tag/v4.0.0-beta.1) · [反馈问题](https://github.com/moonkagariqaq/Lunagi/issues) · [4.0 对应源码](https://github.com/moonkagariqaq/Lunagi/tree/v4.0.0-beta.1/research/2026-12-17/lean3/source)
 
-当前为公开测试版，路由器模式及长期运行仍在验证。程序未签名。如安全软件报警，请停止运行，勿关闭防护。
+当前为公开测试版，路由器模式及长期运行仍在验证。
 
-> **旧版提醒** · 3.1.1 的 Defender 检测尚未解除，请勿下载安装旧版。
+> **旧版提醒** · 3.1.1 的 Defender 误报微软尚未解除，不建议使用旧版。
 
 <details>
 <summary>3.1 系列历史文档与研发记录（不适用于 4.0）</summary>
