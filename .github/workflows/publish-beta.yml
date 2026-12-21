@@ -1,52 +1,21 @@
-name: Publish verified minimal-2 beta
+name: Feature verified Beta 1 on the repository homepage
 on:
   push:
     branches: [release/4.0-beta.1]
-permissions:
-  contents: write
 jobs:
-  publish:
+  feature:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: moonkagariqaq/Lunagi
-      SOURCE: ed3911b9cf94c10a7c938ec0e1674679628bd567
-      TAG: v4.0.0-beta.1
-      PACKAGE: Lunagi-4.0.0-beta.1-windows-x64.zip
+    permissions:
+      contents: write
     steps:
-      - name: Verify original build and package notices
+      - name: Update existing release without changing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api repos/$GH_REPO/actions/artifacts/17441946105/zip > original.zip
-          echo '6f8f88f8f27175650ad6b76bc89fb6f4b076e654919208f1839a93bcefcd9ad7  original.zip' | sha256sum -c -
-          unzip -p original.zip Lunagi.exe > Lunagi.exe
-          echo 'dec6b843f4ee170c1306120a388430e1dc537a46a7b62075f8eb57bc4bce659e  Lunagi.exe' | sha256sum -c -
-          mkdir licenses
-          for f in NOTICE.txt licenses/{ESurfingClient-Apache-2.0,EsurfingGo-MIT,gmsm-MIT,google-uuid-BSD,xz-BSD}.txt; do
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/$f?ref=$SOURCE" > "$f"
-          done
-          curl -fsSL --retry 2 https://raw.githubusercontent.com/microsoft/go-winio/v0.6.2/LICENSE > licenses/go-winio.txt
-          curl -fsSL --retry 2 https://raw.githubusercontent.com/golang/sys/v0.41.0/LICENSE > licenses/go-sys.txt
-          curl -fsSL --retry 2 https://raw.githubusercontent.com/golang/go/go1.25.5/LICENSE > licenses/Go.txt
-          cat > README.txt <<'NOTES'
-          适用于五邑大学天翼校园，Windows 64 位，电脑直连校园网网线。非官方客户端。
-          
-          **下载下方 Assets 中的 Lunagi-4.0.0-beta.1-windows-x64.zip**，解压后运行 Lunagi.exe。无需下载 Source code。
-          
-          1. 首次安装后台服务需要管理员确认。请使用本人获授权的账号，不要同时运行其他校园网认证客户端。
-          2. 输入账号密码，点击连接。如需开机自动联网，请在个人电脑上开启记住密码和开机自动连接。关闭窗口后后台仍可工作。
-          3. 已安装其他 minimal 测试版的用户，请在设置 → 管理开机后台中更新后台。
-          
-          本次公开测试沿用实测版本 minimal-2，支持开机自动认证、后台保活及断线恢复。注销偶尔收不到确认，网络仍可用时会等待校园网再次要求认证。路由器模式、其他学校及长期无人值守尚未充分验证。
-          
-          程序未签名。如安全软件报警，请停止运行并保留防护。反馈时请遮挡账号、地址等个人信息，勿公开完整日志。
-          
-          Lunagi.exe SHA-256 `dec6b843f4ee170c1306120a388430e1dc537a46a7b62075f8eb57bc4bce659e`
-          NOTES
-          zip -q "$PACKAGE" Lunagi.exe README.txt NOTICE.txt licenses/*
-          unzip -t "$PACKAGE"
-          sha256sum "$PACKAGE" Lunagi.exe | tee SHA256SUMS.txt
-      - name: Publish beta
-        run: |
-          gh release create "$TAG" "$PACKAGE" SHA256SUMS.txt --target "$SOURCE" --prerelease --title 'Lunagi 4.0 Beta 1 · Windows 直连版' --notes-file README.txt
+          api=repos/moonkagariqaq/Lunagi/releases
+          gh api "$api/491333110" > current.json
+          jq -e '.tag_name=="v4.0.0-beta.1" and .target_commitish=="ed3911b9cf94c10a7c938ec0e1674679628bd567" and any(.assets[]; .browser_download_url=="https://github.com/moonkagariqaq/Lunagi/releases/download/v4.0.0-beta.1/Lunagi-4.0.0-beta.1-windows-x64.zip" and .state=="uploaded")' current.json
+          jq --arg link '## [下载 Lunagi 4.0 Beta 1 · Windows 64 位（ZIP）](https://github.com/moonkagariqaq/Lunagi/releases/download/v4.0.0-beta.1/Lunagi-4.0.0-beta.1-windows-x64.zip)' '{prerelease:false,make_latest:"true",body:($link+"\n\n"+(.body|split("\n")|map(select(startswith("## [下载 Lunagi")|not))|join("\n")))}' current.json > update.json
+          gh api -X PATCH "$api/491333110" --input update.json --jq .html_url
+          gh api "$api/latest" --jq .tag_name
