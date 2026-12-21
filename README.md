@@ -2,7 +2,20 @@
 
 # Lunagi · 月澜
 
-> **发布暂停** · 3.1.1 仍是 main 的产品基线。发行物的 Defender 检测尚未解除，暂不建议下载安装或绕过安全防护。下方安装说明仅供历史参考。
+## [下载 Lunagi 4.0 Beta 1 · Windows 64 位（ZIP）](https://github.com/moonkagariqaq/Lunagi/releases/download/v4.0.0-beta.1/Lunagi-4.0.0-beta.1-windows-x64.zip)
+
+五邑大学天翼校园 · 电脑直连网线 · 非官方客户端
+
+解压后运行 **Lunagi.exe**，按提示安装后台服务。输入自己的校园网账号和密码，点击连接。需要开机自动联网时，在个人电脑上开启「记住密码」和「开机自动连接」。
+
+[发布说明与文件校验](https://github.com/moonkagariqaq/Lunagi/releases/tag/v4.0.0-beta.1) · [反馈问题](https://github.com/moonkagariqaq/Lunagi/issues) · [4.0 对应源码](https://github.com/moonkagariqaq/Lunagi/tree/v4.0.0-beta.1/research/2026-12-17/lean3/source)
+
+当前为公开测试版，路由器模式及长期运行仍在验证。程序未签名。如安全软件报警，请停止运行，勿关闭防护。
+
+> **旧版提醒** · 3.1.1 的 Defender 检测尚未解除，请勿下载安装旧版。
+
+<details>
+<summary>3.1 系列历史文档与研发记录（不适用于 4.0）</summary>
 
 ## 研发状态 · 2026-12-14
 
@@ -28,7 +41,7 @@ Moonlight I–V 逐步改进会话调度、故障恢复和重定向保护。VI �
 
 ## 快速开始
 
-1. 在 [发行页](https://github.com/moonkagariqaq/Lunagi/releases) 找到 **v3.1.1** 后下载 Windows x64 压缩包。
+1. 旧版已暂停推荐，请使用页面顶部的 4.0 下载入口。
 2. 解压运行 Lunagi.exe，输入自己的校园账号和密码，点连接。程序未签名，请核对来源与 SHA256SUMS.txt。
 3. 通常保留智能自动即可。需要指定网卡、电脑直连或路由器时，打开设置中的网络连接。
 
@@ -111,5 +124,8 @@ DPAPI 加密不是对本机管理员的绝对隔离。请仅在自己的 Windows
 **本项目唯一希望保持连接的是你的校园网，至于你和她之间的连接，恕本软件暂不支持。**
 
 🌙 *Quietly connected.*
+
+</details>
+
 
 </details>
