@@ -10,10 +10,10 @@ import (
 	"time"
 )
 
-const release = "minimal-2"
+const release = "minimal-3"
 
 // One bounded POST. A timeout is never a server acknowledgement.
-const logoutBudget = 1500 * time.Millisecond
+const logoutBudget = 500 * time.Millisecond
 
 type settings struct {
 	route
