@@ -224,7 +224,7 @@ func TestUnsentLogout(t *testing.T) {
 				advanceClock(logoutBudget)
 				if mode != "queued" {
 					advanceClock(time.Minute)
-					if s := r.state(); s.State != "unsent" || s.Desired || l.closed != 0 || len(l.beat) != 0 || l.ended != 1 {
+					if s := r.state(); s.State != "unsent" || s.Desired || !s.Running || len(l.beat) != 0 || l.ended != 1 {
 						t.Fatal(s)
 					}
 				}
