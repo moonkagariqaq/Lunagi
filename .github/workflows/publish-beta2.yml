@@ -1,0 +1,71 @@
+name: Publish Lunagi 4.0 Beta 2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-beta2.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: fcbae4cd3ede9ebe81e8dfff7ec4ae5b5e65a100
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Test and build Windows x64
+        shell: powershell
+        run: ./source/Build.ps1
+      - name: Package and verify
+        shell: pwsh
+        run: |
+          $out = ./scripts/package.ps1
+          Copy-Item "$out/*.zip","$out/SHA256SUMS.txt" .
+          Expand-Archive Lunagi-4.0.0-beta.2-windows-x64.zip verify
+          if ((Get-FileHash verify/Lunagi.exe).Hash -ne (Get-FileHash build/Lunagi.exe).Hash) {throw 'Hash mismatch'}
+          Get-Content SHA256SUMS.txt
+      - name: Publish and check downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cat > notes.md <<'EOF'
+          *Quietly connected.*　安静地，保持连接。
+
+          **[↓ 下载 Windows 版 · x64 ZIP](https://github.com/moonkagariqaq/Lunagi/releases/download/v4.0.0-beta.2/Lunagi-4.0.0-beta.2-windows-x64.zip)**
+
+          ### 静海
+
+          插上网线，打开电脑，剩下的交给月澜。
+
+          4.0 把登录、保活和断线恢复交给同一个后台服务。开启自动连接后，月澜可以在你登录 Windows 前连接校园网。关掉窗口，它也会继续工作。
+
+          ### Beta 2 更新
+
+          - 统一窗口标题、首次使用提示和新安装的服务名称。
+          - 更新安装指南与隐私说明，整理源码和构建流程。
+
+          ### 第一次使用
+
+          解压后运行 `Lunagi.exe`，按提示安装后台服务，输入校园网账号和密码，点击「连接」。想开机自动联网，在个人电脑上依次开启「记住账号密码」和「开机自动连接」即可。
+
+          目前推荐网线直连，路由器模式仍在测试中。
+
+          [安装指南](https://github.com/moonkagariqaq/Lunagi/blob/main/docs/installation.md) · [常见问题](https://github.com/moonkagariqaq/Lunagi/blob/main/docs/troubleshooting.md) · [反馈问题](https://github.com/moonkagariqaq/Lunagi/issues/new/choose)
+
+          *月亮升起，潮水往复。*
+          EOF
+          gh release create v4.0.0-beta.2 Lunagi-4.0.0-beta.2-windows-x64.zip SHA256SUMS.txt --target fcbae4cd3ede9ebe81e8dfff7ec4ae5b5e65a100 --latest --title 'Lunagi 4.0 Beta 2 · 静海' --notes-file notes.md
+          gh release download v4.0.0-beta.2 -D checked
+          cp verify/Lunagi.exe checked/
+          (cd checked && sha256sum -c SHA256SUMS.txt)
+          test "$(gh api repos/moonkagariqaq/Lunagi/releases/latest --jq .tag_name)" = v4.0.0-beta.2
+          gh release view v4.0.0-beta.1 --json body --jq .body > old.md
+          sed -i 's/五邑大学天翼校园/天翼校园/g' old.md
+          gh release edit v4.0.0-beta.1 --notes-file old.md
