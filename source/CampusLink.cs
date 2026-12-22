@@ -22,11 +22,11 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyProduct("Lunagi")] [assembly: AssemblyTitle("Lunagi · 月澜")]
-[assembly: AssemblyVersion("4.0.0.2")]
-[assembly: AssemblyFileVersion("4.0.0.2")]
+[assembly: AssemblyVersion("4.0.0.3")]
+[assembly: AssemblyFileVersion("4.0.0.3")]
 // WPF owns presentation only. The installed service is the single embedded Go binary.
 internal static class App {
-    internal const string Release="minimal-2";
+    internal const string Release="minimal-3";
     internal const string ServiceName="LunagiSingle", PipeName="Lunagi.Single.Control";
     internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"Lunagi-Single");
     internal static readonly string Bin=Path.Combine(Root,"bin"), Data=Path.Combine(Root,"data");

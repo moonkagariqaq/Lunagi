@@ -53,6 +53,8 @@ func (service) Execute(args []string, control <-chan svc.ChangeRequest, send cha
 	if err != nil {
 		return true, 1
 	}
+	stopBootEvents := watchHybridBoot(h.e.hybridWakeEvents)
+	defer stopBootEvents()
 	running := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptPreShutdown | svc.AcceptPowerEvent}
 	send <- running
 	if d := observer.Load(); d != nil {

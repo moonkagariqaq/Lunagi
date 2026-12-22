@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const release = "minimal-2"
+const release = "minimal-3"
 
 // One bounded POST. A timeout is never a server acknowledgement.
 const logoutBudget = 1500 * time.Millisecond
@@ -82,6 +82,7 @@ const (
 // operation and one independent egress check can be in flight. No channel
 // takes ownership of credentials except the one, authorized Submit call.
 type cycle struct {
+	hybridAt time.Time
 	handoff                             portalSample
 	checking                            bool
 	active                              link
@@ -104,6 +105,7 @@ type engine struct {
 	open                     opener
 	commands                 chan call
 	interfaceWake            chan uint32
+	hybridWakeEvents chan time.Time
 	current                  profile // no account or password
 	temporary                Options
 	snap                     snapshot
@@ -128,7 +130,7 @@ func newEngine(repo repository, open opener, boot bool) (*engine, error) {
 		}
 	}
 	p.settings = p.safe()
-	e := &engine{repo: repo, open: open, commands: make(chan call), interfaceWake: make(chan uint32, 1), settled: make(chan func(), 2), current: p}
+	e := &engine{repo: repo, open: open, commands: make(chan call), interfaceWake: make(chan uint32, 1), hybridWakeEvents: make(chan time.Time, 1), settled: make(chan func(), 2), current: p}
 	e.snap = snapshot{Version: release, Installed: true, State: "idle", Message: "尚未连接", AccountVersion: p.AccountVersion, LogToken: uuid.NewString(), Logs: []string{}}
 	if p.Rejected {
 		e.set("rejected", "登录未通过，已暂停自动提交")
@@ -713,6 +715,18 @@ func (e *engine) kept(start time.Time, period time.Duration, err error) {
 		}
 		e.note(fmt.Sprintf("恢复心跳 · 检测中断至本轮开始 %dms · 绑定检查及心跳 %dms · %s", start.Sub(e.lost).Milliseconds(), now.Sub(start).Milliseconds(), outcome))
 	}
+	if err == nil && !start.Before(e.hybridAt) && e.canRefreshHybrid(e.hybridAt, now) {
+		// Keep has just validated this same bound ticket. Retire only the
+		// current owner; normal discovery will decide whether login is needed.
+		diagnosticEvent("hybrid_boot original_session_verified retire_then_discover")
+		e.set("finishing", "快速启动后正在更新校园网连接")
+		e.retire(true)
+		e.schedule(0)
+		return
+	}
+	if !e.hybridAt.IsZero() && !e.canRefreshHybrid(e.hybridAt, now) {
+		e.hybridAt = time.Time{}
+	}
 	if e.paused {
 		e.paused, e.probe = false, now
 		if err == nil {
@@ -728,6 +742,10 @@ func (e *engine) kept(start time.Time, period time.Duration, err error) {
 			e.probe = now
 		}
 		e.beatFailures, e.snap.Heartbeat, e.beat = 0, ticks(now), now.Add(period)
+		// An older, in-flight heartbeat must not consume the post-boot check.
+		if e.canRefreshHybrid(e.hybridAt, now) && start.Before(e.hybridAt) {
+			e.beat = now
+		}
 		e.repo.log(fmt.Sprintf("校园网心跳确认 · 下次 %d 秒", int(period.Seconds())))
 	case !transient:
 		delay := time.Duration(-1)
@@ -882,6 +900,8 @@ func (e *engine) loop(ctx context.Context, wake <-chan uint32) {
 			e.stopping = true
 			e.snap.Desired = false
 			e.retire(true)
+		case at := <-e.hybridWakeEvents:
+			e.hybridWake(at)
 		case idx := <-e.interfaceWake:
 			e.networkChanged(idx, false)
 			sampleInterface(idx)

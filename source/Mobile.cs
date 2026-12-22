@@ -528,7 +528,7 @@ internal sealed partial class MainWindow:Window {
         if(installed||developer)Row(developer?"后台服务":"管理开机后台","\uE713",()=>Go("服务"),!installed?"未安装":snap.Version==App.Release?"已安装":snap.Version==""?"检查状态":"可更新");
         Row("开发者模式","\uE943",()=>{developer=!developer;SaveLook();Go("设置",true);},"",developer);
         if(developer)Row("连接诊断","\uE9D9",ToDiagnostics);
-        Row("关于 Lunagi","\uE946",()=>Go("关于"),"4.0 Beta 2");
+        Row("关于 Lunagi","\uE946",()=>Go("关于"),"4.0 Beta 3");
     }
     void Network(){
         Header("网络连接","设置");
@@ -725,7 +725,7 @@ internal sealed partial class MainWindow:Window {
     void About(){
         Header("关于","设置");
         Add(new Image{Source=ReadPhoto("Mark.png"),Width=88,Height=88},32);Add(T("Lunagi",25,ink,true,true));
-        Add(T("4.0 Beta 2   ·   静海",14,muted,false,true));
+        Add(T("4.0 Beta 3   ·   静海",14,muted,false,true));
         Hint("校园网连接工具，基于 EsurfingGo 开发。");
 
         Row("使用与隐私","\uE72E",()=>Notice(this).ShowDialog());
@@ -815,7 +815,7 @@ internal sealed partial class MainWindow:Window {
     internal MainWindow(Settings incoming,bool preview=false){
         demo=preview;installed=!demo&&App.Installed;cfg=incoming??Store.Read();
         user.Text=cfg.User;pass.Password=cfg.Password;remember=cfg.Remember;loginAuto=remember&&installed&&cfg.Automatic;
-        Title="Lunagi 4.0 Beta 2 · 校园连接";Icon=ReadPhoto("Mark.png");
+        Title="Lunagi 4.0 Beta 3 · 校园连接";Icon=ReadPhoto("Mark.png");
         WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;ResizeMode=ResizeMode.NoResize;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         double scale=Math.Min(1,Math.Min((SystemParameters.WorkArea.Height-18)/680,(SystemParameters.WorkArea.Width-8)/426));

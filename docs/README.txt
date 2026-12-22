@@ -1,4 +1,4 @@
-﻿Lunagi · 月澜    4.0 Beta 2 · 静海
+﻿Lunagi · 月澜    4.0 Beta 3 · 静海
 Windows x64 | 天翼校园有线直连 | 非官方客户端
 
 解压后运行 Lunagi.exe，按提示安装后台服务，再输入本人账号和密码。

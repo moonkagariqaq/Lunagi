@@ -6,8 +6,8 @@
 <p align="center">为 Windows 打造的轻量级天翼校园网络助手</p>
 
 <p align="center">
-  <strong><a href="https://github.com/moonkagariqaq/Lunagi/releases/download/v4.0.0-beta.2/Lunagi-4.0.0-beta.2-windows-x64.zip">↓ 下载 Windows 版</a></strong><br>
-  <sub>4.0 Beta 2　·　静海　·　x64 ZIP</sub>
+  <strong><a href="https://github.com/moonkagariqaq/Lunagi/releases/download/v4.0.0-beta.3/Lunagi-4.0.0-beta.3-windows-x64.zip">↓ 下载 Windows 版</a></strong><br>
+  <sub>4.0 Beta 3　·　静海　·　x64 ZIP</sub>
 </p>
 
 <p align="center">
