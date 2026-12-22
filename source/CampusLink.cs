@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyProduct("Lunagi")] [assembly: AssemblyTitle("Lunagi · 月澜")]
 [assembly: AssemblyVersion("4.0.0.3")]
-[assembly: AssemblyFileVersion("4.0.0.3")]
+[assembly: AssemblyFileVersion("4.0.0.4")]
 // WPF owns presentation only. The installed service is the single embedded Go binary.
 internal static class App {
     internal const string Release="minimal-3";
@@ -33,7 +33,7 @@ internal static class App {
     internal static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
     [STAThread] static void Main(string[] args) {
         if(args.Length==1 && args[0]=="--self-test") {try{SelfTest();}catch{Environment.ExitCode=1;}return;}
-        if(args.Length!=0&&(args[0]=="--install-auto"||args[0]=="--remove-auto"||args[0]=="--rollback"||args[0]=="--update")){
+        if(args.Length!=0&&(args[0]=="--install-auto"||args[0]=="--remove-auto"||args[0]=="--rollback"||args[0]=="--update"||args[0]=="--update-newer")){
             try{
                 Installer.RequireAdministrator();
                 bool acquired;
@@ -41,7 +41,7 @@ internal static class App {
                     if(!acquired)throw new InvalidOperationException("已有后台管理操作正在进行");
                     if(args[0]=="--install-auto"&&args.Length==2)Installer.Install(args[1]);
                     else if(args[0]=="--remove-auto"&&args.Length==1)Installer.Remove();
-                    else if((args[0]=="--rollback"||args[0]=="--update")&&args.Length==1)Environment.ExitCode=Updater.Run(args[0]=="--rollback");
+                    else if((args[0]=="--rollback"||args[0]=="--update"||args[0]=="--update-newer")&&args.Length==1)Environment.ExitCode=Updater.Run(args[0]=="--rollback",args[0]=="--update-newer");
                     else Environment.ExitCode=1;
                 }
             }catch(Exception e){Environment.ExitCode=1;MessageBox.Show("后台操作未完成："+e.Message,"Lunagi");}
@@ -53,7 +53,11 @@ internal static class App {
         if(args.Length!=0)return;
         bool created;
         using(var mutex=new Mutex(true,"Local\\Lunagi.WYU.RC.UI."+WindowsIdentity.GetCurrent().User.Value,out created)) {
-            if(!created){MessageBox.Show("校园连接已在运行，请双击托盘图标。要更换版本，请先从托盘退出旧界面。");return;}
+            bool upgrading=false;
+            if(!created){
+                if(!GuiWake.TakeOver(mutex,out upgrading))return;
+            }
+            try{
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             var app=new System.Windows.Application{ShutdownMode=System.Windows.ShutdownMode.OnExplicitShutdown};
             if(args.Length==0&&!MainWindow.Welcome()){app.Shutdown();return;}
@@ -67,9 +71,12 @@ internal static class App {
                 }catch(Win32Exception){app.Shutdown();return;}
             }
             MainWindow window;try{window=new MainWindow(null);}catch{MessageBox.Show("配置文件不可用，请确认安装账号及文件权限。","Lunagi");app.Shutdown();return;}
+            GuiWake.Listen(window);
             app.MainWindow=window;
             app.ShutdownMode=System.Windows.ShutdownMode.OnMainWindowClose;
+            window.Loaded+=delegate{window.OfferCoreUpdate(upgrading);};
             app.Run(window);
+            }finally{mutex.ReleaseMutex();}
         }
     }
     internal static bool Installed {get {try {using(var svc=new ServiceController(ServiceName)){return svc.Status!=0;}}catch{return false;}}}
@@ -118,6 +125,138 @@ internal static class App {
         if(Adapter.List().Count==0)throw new Exception("No physical adapter available");
         Console.WriteLine("DPAPI round trip and automatic physical adapter selection: PASS");
     }
+}
+
+// One no-argument "show" signal. No commands or data cross this boundary.
+internal static class GuiWake {
+    static readonly string mark="Lunagi.GUI.Show.v1."+WindowsIdentity.GetCurrent().User.Value;
+    static readonly uint show=RegisterWindowMessage(mark);
+    static readonly IntPtr accepted=new IntPtr(1);
+    delegate bool EnumProc(IntPtr hwnd,IntPtr ignored);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string text);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr h,string key,IntPtr value);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr h,string key);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr h,string key);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc call,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,IntPtr l,uint flags,uint timeout,out UIntPtr result);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+
+    internal static void Listen(MainWindow window){
+        if(show==0)return;
+        Process approved=null;bool offering=false;
+        window.SourceInitialized+=delegate{
+            var src=(System.Windows.Interop.HwndSource)System.Windows.PresentationSource.FromVisual(window);
+            if(src==null)return;
+            IntPtr h=src.Handle;
+            src.AddHook(delegate(IntPtr hwnd,int msg,IntPtr w,IntPtr l,ref bool handled){
+                if((uint)msg==handoff&&handoff!=0&&w.ToInt64()>0&&w.ToInt64()<=Int32.MaxValue){
+                    handled=true;
+                    if(!IsWindowEnabled(hwnd)||!window.CanHandoff||offering)return IntPtr.Zero;
+                    int pid=w.ToInt32();
+                    if(l==new IntPtr(1)){
+                        if(approved==null||approved.Id!=pid||approved.HasExited)return IntPtr.Zero;
+                        approved.Dispose();approved=null;
+                        window.Dispatcher.BeginInvoke(new Action(window.ExitInterface));
+                        return accepted;
+                    }
+                    if(l!=IntPtr.Zero)return IntPtr.Zero;
+                    if(approved!=null){approved.Dispose();approved=null;}
+                    using(var peer=LocalPeer.Open(pid)){
+                        if(peer==null||peer.Version.CompareTo(LocalPeer.ThisVersion)<=0)return IntPtr.Zero;
+                        offering=true;
+                        try{
+                            window.Open();
+                            if(!System.Windows.MessageBox.Show(window,
+                                "切换到新版 Lunagi "+peer.Version+"？\n"+peer.Path+"\n\n请确认这是你下载的版本。仅更换界面时不会断网；如需更新后台，可能短暂断网，并由 Windows 请求授权。",
+                                "更新 Lunagi",System.Windows.MessageBoxButton.YesNo,System.Windows.MessageBoxImage.Question,System.Windows.MessageBoxResult.No).Equals(System.Windows.MessageBoxResult.Yes)||peer.Handle.HasExited)return IntPtr.Zero;
+                            approved=peer.Detach();return accepted;
+                        }finally{offering=false;}
+                    }
+                }
+                if((uint)msg!=show||w!=IntPtr.Zero||l!=IntPtr.Zero)return IntPtr.Zero;
+                handled=true;
+                // Don't dismiss or switch away from an active settings/file dialog.
+                if(IsWindowEnabled(hwnd))window.Open();
+                return accepted;
+            });
+            SetProp(h,mark,accepted);
+            if(handoff!=0)SetProp(h,mark+".Upgrade",accepted);
+            window.Closed+=delegate{RemoveProp(h,mark);RemoveProp(h,mark+".Upgrade");if(approved!=null)approved.Dispose();};
+        };
+    }
+    static readonly uint handoff=RegisterWindowMessage(mark+".Upgrade");
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+    static IntPtr FindOwner(){
+        IntPtr owner=IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h,IntPtr ignored){
+            if(GetProp(h,mark)!=accepted)return true;
+            owner=h;return false;
+        },IntPtr.Zero);
+        return owner;
+    }
+    static bool Ask(IntPtr h,IntPtr pid,int phase,uint ms){
+        UIntPtr reply;
+        return SendMessageTimeout(h,handoff,pid,new IntPtr(phase),0x0002|0x0020,ms,out reply)!=IntPtr.Zero&&reply==new UIntPtr(1);
+    }
+    internal static bool TakeOver(Mutex mutex,out bool upgrading){
+        upgrading=false;
+        IntPtr owner=FindOwner();
+        if(owner==IntPtr.Zero||show==0){MessageBox.Show("请先从托盘退出原界面，再打开新版。后台连接不会停止。","Lunagi");return false;}
+        int pid;GetWindowThreadProcessId(owner,out pid);
+        using(var active=LocalPeer.Open(pid)){
+            if(active!=null&&LocalPeer.ThisVersion.CompareTo(active.Version)>0){
+                if(handoff==0||GetProp(owner,mark+".Upgrade")!=accepted){
+                    TryShow(owner);MessageBox.Show("请从托盘退出旧界面一次，再打开新版。后台连接不会停止。","Lunagi");return false;
+                }
+                using(var self=Process.GetCurrentProcess()){
+                    IntPtr me=new IntPtr(self.Id);
+                    if(!Ask(owner,me,0,120000)||!Ask(owner,me,1,1500))return false;
+                }
+                try{if(!mutex.WaitOne(5000)){MessageBox.Show("旧界面尚未退出，后台仍在运行。请稍后再打开。","Lunagi");return false;}}
+                catch(AbandonedMutexException){}
+                upgrading=true;return true;
+            }
+        }
+        if(!TryShow(owner))MessageBox.Show("原界面暂未响应，请稍后再试。","Lunagi");
+        return false;
+    }
+    static bool TryShow(IntPtr owner){
+        UIntPtr reply;
+        if(SendMessageTimeout(owner,show,IntPtr.Zero,IntPtr.Zero,0x0002|0x0020,1200,out reply)==IntPtr.Zero||reply!=new UIntPtr(1))return false;
+        // The new process came from the user's click. Ask Windows for focus;
+        // never override the foreground lock or mark any window topmost.
+        IntPtr popup=GetLastActivePopup(owner);
+        SetForegroundWindow(popup!=IntPtr.Zero&&IsWindowVisible(popup)?popup:owner);
+        return true;
+    }
+}
+
+// Read identity from the actual running process, never execute a path sent by a peer.
+// Neither product metadata nor account identity is a publisher signature; the user
+// sees the full local path and explicitly confirms the unsigned package.
+internal sealed class LocalPeer:IDisposable{
+    internal Process Handle;internal string Path;internal Version Version;
+    internal static Version ThisVersion {get{return VersionOf(Assembly.GetExecutingAssembly().Location);}}
+    static Version VersionOf(string file){var v=FileVersionInfo.GetVersionInfo(file);return new Version(v.FileMajorPart,v.FileMinorPart,v.FileBuildPart,v.FilePrivatePart);}
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,int access,out IntPtr token);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    internal static LocalPeer Open(int pid){
+        Process p=null;try{
+            p=Process.GetProcessById(pid);
+            using(var me=Process.GetCurrentProcess())if(p.SessionId!=me.SessionId)return null;
+            IntPtr token;if(!OpenProcessToken(p.Handle,8,out token))return null;
+            try{using(var who=new WindowsIdentity(token))using(var me=WindowsIdentity.GetCurrent())if(!who.User.Equals(me.User))return null;}finally{CloseHandle(token);}
+            string f=p.MainModule.FileName;
+            if(!System.IO.Path.IsPathRooted(f)||new Uri(f).IsUnc||new DriveInfo(System.IO.Path.GetPathRoot(f)).DriveType==DriveType.Network||
+               !String.Equals(System.IO.Path.GetFileName(f),"Lunagi.exe",StringComparison.OrdinalIgnoreCase)||FileVersionInfo.GetVersionInfo(f).ProductName!="Lunagi")return null;
+            var peer=new LocalPeer{Handle=p,Path=f,Version=VersionOf(f)};p=null;return peer;
+        }catch(Win32Exception){return null;}catch(InvalidOperationException){return null;}catch(ArgumentException){return null;}catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}finally{if(p!=null)p.Dispose();}
+    }
+    internal Process Detach(){Process p=Handle;Handle=null;return p;}
+    public void Dispose(){if(Handle!=null)Handle.Dispose();}
 }
 
 internal sealed class Settings {

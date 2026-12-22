@@ -99,9 +99,21 @@ internal static class Updater {
         svc.Start();WaitReady(svc,false);
         File.Delete(Pending);
     }
-    internal static int Run(bool rollback){
+    internal static bool IsForward(string oldVersion,string next){
+        const string prefix="minimal-";int a,b;
+        return oldVersion!=null&&next!=null&&oldVersion.StartsWith(prefix,StringComparison.Ordinal)&&next.StartsWith(prefix,StringComparison.Ordinal)
+            &&Int32.TryParse(oldVersion.Substring(prefix.Length),System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out a)
+            &&Int32.TryParse(next.Substring(prefix.Length),System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out b)&&a<b;
+    }
+    internal static bool ShouldOffer(){
+        if(File.Exists(Pending))return false;
+        using(var src=typeof(App).Assembly.GetManifestResourceStream("campus-core"))
+        using(var h=SHA256.Create())if(src==null||BitConverter.ToString(h.ComputeHash(src))==Hash(Installer.Executable))return false;
+        var state=ControlClient.Send("status");return state.Installed&&IsForward(state.Version,App.Release);
+    }
+    internal static int Run(bool rollback,bool forwardOnly=false){
         try{
-            Installer.CheckOwner();App.EnsureOldStopped(true);
+            Installer.CheckOwner();if(forwardOnly&&!ShouldOffer())return 0;App.EnsureOldStopped(true);
             using(var svc=new ServiceController(App.ServiceName)){
                 if(rollback||File.Exists(Pending)){Recover(svc);return 0;}
                 string current=Installer.Executable;
