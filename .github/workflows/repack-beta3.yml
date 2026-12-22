@@ -1,0 +1,63 @@
+name: Refresh Beta 3 download and guide
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/repack-beta3.yml']
+permissions:
+  contents: write
+jobs:
+  repackage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify original, repackage unchanged EXE, publish and verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v4.0.0-beta.3
+          ZIP: Lunagi-4.0.0-beta.3-windows-x64.zip
+        run: |
+          set -Eeuo pipefail
+          TAG_SHA=89fd69e7307651797fed0aee4f544d67597fbe25
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$TAG_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.immutable // false')" = false
+          mkdir -p old new check
+          gh release download "$TAG" -D old -p "$ZIP" -p SHA256SUMS.txt
+          gh release view "$TAG" --json body --jq .body >old/notes.md
+          echo "45cff3492085e7cb792f1b8aa56535c39c14541e491ca8ad7285fb50aeff62b6  old/$ZIP" | sha256sum -c -
+          echo "eadfefd29f64bf0364962a8b25d6960de0bf4d2102658e3e3d378c6631b7f837  docs/使用说明.txt" | sha256sum -c -
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+          import hashlib, os
+          name=os.environ['ZIP']
+          guide=Path('docs/使用说明.txt').read_bytes()
+          with ZipFile(Path('old')/name) as src:
+              docs=[n for n in src.namelist() if n not in ('README.txt','Lunagi.exe') and not n.endswith('/')]
+              assert len(docs)==12 and all(src.read(n) in guide for n in docs)
+              exe=src.read('Lunagi.exe')
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          assert digest(exe)=='be9cd6f6b1088ab241b29589e284e30d9fcb4a0f7708b625ea056a3351063dc7'
+          new=Path('new')/name
+          with ZipFile(new,'w') as out:
+              for n,b in [('Lunagi.exe',exe),('使用说明.txt',guide)]:
+                  out.writestr(ZipInfo(n),b,compress_type=ZIP_DEFLATED,compresslevel=9)
+          Path('new/SHA256SUMS.txt').write_text(f'{digest(new.read_bytes())}  {name}\n{digest(exe)}  Lunagi.exe\n',encoding='ascii')
+          PY
+          rollback() {
+            trap - ERR
+            gh release upload "$TAG" "old/$ZIP" old/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --notes-file old/notes.md
+          }
+          trap rollback ERR
+          gh release upload "$TAG" "new/$ZIP" new/SHA256SUMS.txt --clobber
+          gh release download "$TAG" -D check -p "$ZIP" -p SHA256SUMS.txt
+          cmp "new/$ZIP" "check/$ZIP"
+          cmp new/SHA256SUMS.txt check/SHA256SUMS.txt
+          (cd check && unzip -p "$ZIP" Lunagi.exe > Lunagi.exe && sha256sum -c SHA256SUMS.txt)
+          gh release edit "$TAG" --notes-file docs/releases/beta3.md --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          trap - ERR
