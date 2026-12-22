@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyProduct("Lunagi")] [assembly: AssemblyTitle("Lunagi · 月澜")]
 [assembly: AssemblyVersion("4.0.0.3")]
-[assembly: AssemblyFileVersion("4.0.0.4")]
+[assembly: AssemblyFileVersion("4.0.0.5")]
 // WPF owns presentation only. The installed service is the single embedded Go binary.
 internal static class App {
     internal const string Release="minimal-3";
